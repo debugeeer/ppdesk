@@ -32,7 +32,11 @@ jobs:
         with:
           workspaces: desktop
           shared-key: privacy-${{ matrix.os }}
-      - run: cargo build -p ppdesk-privacy --example privacy_mac
+      - name: 用最新的 Xcode（抓屏库要 macOS 26 SDK）
+        run: |
+          x=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1); echo "$x"
+          echo "DEVELOPER_DIR=$x/Contents/Developer" >> "$GITHUB_ENV"
+      - run: cargo rustc -p ppdesk-privacy --example privacy_mac -- -C link-arg=-Wl,-rpath,/usr/lib/swift
       - run: mkdir -p shots && target/debug/examples/privacy_mac shots
       - uses: actions/upload-artifact@v4
         if: always()
