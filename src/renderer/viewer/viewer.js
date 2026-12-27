@@ -1660,7 +1660,8 @@
   var MODIFIER_CODES = { ShiftLeft: 1, ShiftRight: 1, ControlLeft: 1, ControlRight: 1, AltLeft: 1, AltRight: 1, MetaLeft: 1, MetaRight: 1, CapsLock: 1, Fn: 1 };
 
   function capturingKeys() {
-    return st.phase === 'streaming';
+    // 选屏保的弹窗开着时，按键留给弹窗
+    return st.phase === 'streaming' && !document.querySelector('.saver-mask');
   }
 
   window.addEventListener('keydown', function (e) {
