@@ -20,6 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, windows-2025]
+        # 两项测试最后都会锁屏，分开跑
+        test: [cover, session]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -37,13 +39,14 @@ jobs:
           shared-key: privacy-${{ matrix.os }}
       - run: cargo test -p ppdesk-privacy
       - run: cargo build -p ppdesk -p ppdesk-privacy --bins --example privacy --features ppdesk/dev-flags
-      - name: 盖遮罩 → 抓屏对比 → 锁屏
+      - run: npm ci --prefix ../server
+      - name: 盖遮罩 → 抓屏对比 → 强制结束后锁屏；控制端开关 → 断开后锁屏
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
           function Helper($a) { $p = Start-Process target\debug\ppdesk.exe $a -Wait -PassThru; "$a → $($p.ExitCode)"; if ($p.ExitCode) { (Get-ItemProperty HKLM:\SOFTWARE\prompt2app\PPDeskLock -ErrorAction SilentlyContinue).LastError; throw "$a 失败" } }
           Helper '--lock-install'
           Start-Sleep 1
-          & target\debug\examples\privacy.exe shots
+          if ('${{ matrix.test }}' -eq 'cover') { & target\debug\examples\privacy.exe shots } else { node tests/privacy-e2e.mjs target\debug\ppdesk.exe }
           $code = $LASTEXITCODE
           "LastError：$((Get-ItemProperty HKLM:\SOFTWARE\prompt2app\PPDeskLock -ErrorAction SilentlyContinue).LastError)"
           Helper '--lock-uninstall'
@@ -51,6 +54,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: privacy-${{ matrix.os }}
+          name: privacy-${{ matrix.os }}-${{ matrix.test }}
           path: desktop/shots/
           if-no-files-found: warn

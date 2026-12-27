@@ -139,6 +139,7 @@ fn on_main_wait<T: Send + 'static>(on_main: &OnMain, f: impl FnOnce(MainThreadMa
     rx.recv_timeout(Duration::from_secs(5)).ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn label(m: MainThreadMarker, text: &str, size: f64, white: f64, bold: bool, y: f64, w: f64, h: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), m);
     let font = if bold { NSFont::boldSystemFontOfSize(size) } else { NSFont::systemFontOfSize(size) };
