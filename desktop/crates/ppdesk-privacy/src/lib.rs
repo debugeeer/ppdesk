@@ -33,12 +33,13 @@ mod imp {
     use super::*;
     pub struct Shield;
     impl Shield {
-        pub fn start(_: Texts, _: OnMain, _: OnEvent) -> Result<Shield, Fail> {
+        pub fn start(_: Look, _: OnMain, _: OnEvent) -> Result<Shield, Fail> {
             Err(Fail::Unsupported)
         }
         pub fn window_ids(&self) -> Vec<u32> {
             vec![]
         }
+        pub fn set_look(&self, _: Look) {}
     }
     pub fn supported() -> bool {
         false
@@ -56,11 +57,34 @@ pub use imp::supported;
 /// 正在生效的隐私屏；drop 即撤掉遮罩、恢复本地键鼠
 pub use imp::Shield;
 
-/// 遮罩上的文字
-#[derive(Clone, Debug)]
-pub struct Texts {
+/// 遮罩画什么
+#[derive(Clone, Debug, Default)]
+pub struct Look {
+    /// 底部提示：谁在用、怎么退出。换成什么背景都显示，机主始终看得到
     pub title: String,
     pub detail: String,
+    /// 不为空时画在正中，代替时间日期（「请勿触碰」那款）
+    pub headline: String,
+    /// 日期用英文
+    pub en: bool,
+    /// 背景图（JPEG），空 = 纯黑
+    pub jpeg: Vec<u8>,
+}
+
+/// 现在的 (时间, 日期)
+pub(crate) fn clock(en: bool, month: u32, day: u32, week: u32, hour: u32, minute: u32) -> (String, String) {
+    const MONTHS: [&str; 12] =
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const WEEK: [&str; 7] = ["日", "一", "二", "三", "四", "五", "六"];
+    let (m, w) = ((month.clamp(1, 12) - 1) as usize, (week % 7) as usize);
+    let date = if en { format!("{}, {} {day}", DAYS[w], MONTHS[m]) } else { format!("{month}月{day}日 星期{}", WEEK[w]) };
+    (format!("{hour:02}:{minute:02}"), date)
+}
+
+/// 按 1080p 设计稿缩放；竖屏按宽度
+pub(crate) fn unit(w: f64, h: f64) -> f64 {
+    (h / 1080.0).min(w / 1400.0)
 }
 
 /// 把闭包放到主线程执行（macOS 的窗口只能在主线程建）
@@ -139,6 +163,12 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_text() {
+        assert_eq!(clock(false, 12, 27, 0, 9, 5), ("09:05".into(), "12月27日 星期日".into()));
+        assert_eq!(clock(true, 1, 2, 6, 23, 0), ("23:00".into(), "Saturday, January 2".into()));
+    }
 
     #[test]
     fn keys_held_before_shield_can_be_released() {

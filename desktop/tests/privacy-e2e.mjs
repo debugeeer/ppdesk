@@ -96,6 +96,19 @@ try {
   await connect();
   await click();
   await until('已开启', on(true));
+  // 换成自己的图（控制端现画一张），再换预设
+  await ctl.run('viewer', `document.getElementById('btn-saver').click();
+    const c = document.createElement('canvas'); c.width = 800; c.height = 600; const g = c.getContext('2d'); g.fillStyle = '#2a7'; g.fillRect(0, 0, 800, 600);
+    const b = await new Promise((r) => c.toBlob(r, 'image/png')); const d = new DataTransfer(); d.items.add(new File([b], 'a.png', { type: 'image/png' }));
+    const f = document.querySelector('.saver-dlg input'); f.files = d.files; f.dispatchEvent(new Event('change'));`);
+  await until('自定义图片选上了', () => ctl.run('viewer', "return !!document.querySelector('.mine .saver-card.on');"));
+  await ctl.run('viewer', "document.querySelector('.saver-dlg .primary').click();");
+  await until('换成自定义图片', toast(/屏保已更换|Screensaver changed/));
+  await sleep(2500);
+  await ctl.run('viewer', "document.getElementById('btn-saver').click(); document.querySelectorAll('.presets .saver-card')[2].click(); document.querySelector('.saver-dlg .primary').click();");
+  await until('换成预设', toast(/屏保已更换|Screensaver changed/));
+  if (/解码失败/.test(host.log())) throw new Error('自定义图片解码失败');
+  await until('换屏保后仍开着', on(true));
   await sleep(1500);
   await click();
   await until('已关闭', on(false));

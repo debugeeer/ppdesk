@@ -1,16 +1,16 @@
 //! Windows 遮罩和本地键鼠拦截。全部在一个独立线程里：窗口、钩子、定时检查共用它的消息循环。
 
-use crate::{Event, Fail, Held, OnEvent, Texts};
+use crate::{clock, unit, Event, Fail, Held, OnEvent};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_SWITCHDESKTOP};
-use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -24,8 +24,8 @@ const REHOOK_TICKS: u32 = 15;
 
 /// 本地 Ctrl+Alt 同时按着的最近时刻（GetTickCount64），用来认出本机用户按了 Ctrl+Alt+Del
 static CTRL_ALT_AT: AtomicU64 = AtomicU64::new(0);
-/// 本地按了 Win+L
-static WIN_L: AtomicBool = AtomicBool::new(false);
+/// 本地按了 Win+L 或 Ctrl+Alt+P
+static EXIT_KEY: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct Hooked {
@@ -38,13 +38,27 @@ struct Hooked {
 
 thread_local! {
     static HOOKED: RefCell<Hooked> = RefCell::default();
-    static TEXTS: RefCell<Option<Texts>> = const { RefCell::new(None) };
+    static SCENE: RefCell<Option<Arc<Scene>>> = const { RefCell::new(None) };
     static DISPLAY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 画面内容：文字和已解码的背景（BGRX，一行 w 个像素）
+#[derive(Default)]
+pub struct Scene {
+    pub title: String,
+    pub detail: String,
+    pub headline: String,
+    pub en: bool,
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u8>,
 }
 
 /// 遮罩本体，跑在系统服务启动的进程里（见 service.rs）
 pub struct Cover {
     thread_id: u32,
+    /// 要换的画面，遮罩线程下一次检查时取走
+    next: Arc<Mutex<Option<Scene>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -88,23 +102,31 @@ pub fn request_lock() {
 }
 
 impl Cover {
-    pub fn start(texts: Texts, on_event: OnEvent) -> Result<Cover, Fail> {
+    pub fn start(scene: Scene, on_event: OnEvent) -> Result<Cover, Fail> {
         if !supported() {
             return Err(Fail::Unsupported);
         }
         let (tx, rx) = mpsc::channel();
+        let next = Arc::new(Mutex::new(None));
+        let n = next.clone();
         let thread = std::thread::Builder::new()
             .name("ppdesk-privacy".into())
-            .spawn(move || run(texts, on_event, tx))
+            .spawn(move || run(scene, n, on_event, tx))
             .map_err(|e| Fail::Other(e.to_string()))?;
         match rx.recv() {
-            Ok(Ok(thread_id)) => Ok(Cover { thread_id, thread: Some(thread) }),
+            Ok(Ok(thread_id)) => Ok(Cover { thread_id, next, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
             }
             Err(_) => Err(Fail::Other("遮罩线程异常退出".into())),
         }
+    }
+}
+
+impl Cover {
+    pub fn set_scene(&self, s: Scene) {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
     }
 }
 
@@ -164,7 +186,7 @@ fn create(r: &RECT) -> Result<HWND, Fail> {
         }
         // 整机测试用：不从抓屏里排除，抓到的就是显示器上实际看到的（正式版没有）
         #[cfg(debug_assertions)]
-        if TEXTS.with_borrow(|t| t.as_ref().is_some_and(|t| t.title.starts_with(crate::TEST_VISIBLE))) {
+        if SCENE.with_borrow(|t| t.as_ref().is_some_and(|t| t.title.starts_with(crate::TEST_VISIBLE))) {
             SetWindowDisplayAffinity(h, WDA_NONE);
         }
         Ok(h)
@@ -269,7 +291,8 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     VK_CONTROL | VK_LCONTROL | VK_RCONTROL => h.ctrl = down,
                     VK_MENU | VK_LMENU | VK_RMENU => h.alt = down,
                     VK_LWIN | VK_RWIN => h.win = down,
-                    0x4C if down && h.win => WIN_L.store(true, Ordering::Relaxed),
+                    0x4C if down && h.win => EXIT_KEY.store(true, Ordering::Relaxed),
+                    0x50 if down && h.ctrl && h.alt => EXIT_KEY.store(true, Ordering::Relaxed),
                     _ => {}
                 }
                 if h.ctrl && h.alt {
@@ -327,35 +350,103 @@ unsafe extern "system" fn wnd_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> L
     }
 }
 
+/// (月, 日, 星期, 时, 分)
+fn now() -> (u32, u32, u32, u32, u32) {
+    // SAFETY: 写入栈上的结构
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    (t.wMonth as u32, t.wDay as u32, t.wDayOfWeek as u32, t.wHour as u32, t.wMinute as u32)
+}
+
 fn paint(h: HWND) {
     // SAFETY: 在 WM_PAINT 里成对使用 BeginPaint / EndPaint，GDI 对象用完释放
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
-        let dc = BeginPaint(h, &mut ps);
+        let screen = BeginPaint(h, &mut ps);
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(h, &mut r);
+        // 先在内存里画好再一次贴上，换分钟时不闪
+        let dc = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, r.right, r.bottom);
+        let old = SelectObject(dc, bmp as HGDIOBJ);
         FillRect(dc, &r, GetStockObject(BLACK_BRUSH) as HBRUSH);
-        SetBkMode(dc, TRANSPARENT as _);
-        let t = TEXTS.with_borrow(|t| t.clone());
-        if let Some(t) = t {
-            let face = wide("Microsoft YaHei UI");
-            let unit = ((r.bottom - r.top).min(r.right - r.left) / 36).max(14);
-            let mid = (r.top + r.bottom) / 2;
-            let line = |text: &str, size: i32, weight: u32, color: u32, top: i32, bottom: i32| {
-                let f = CreateFontW(-size, 0, 0, 0, weight as i32, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
-                let old = SelectObject(dc, f as HGDIOBJ);
-                SetTextColor(dc, color);
-                let s = wide(text);
-                let mut b = RECT { left: r.left + unit, right: r.right - unit, top, bottom };
-                DrawTextW(dc, s.as_ptr(), -1, &mut b, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
-                SelectObject(dc, old);
-                DeleteObject(f as HGDIOBJ);
-            };
-            line(&t.title, unit, 600, 0x00F0_F0F0, mid - unit * 2, mid);
-            line(&t.detail, unit * 5 / 9, 400, 0x0099_9999, mid + unit / 6, r.bottom);
+        if let Some(s) = SCENE.with_borrow(|s| s.clone()) {
+            draw(dc, r.right, r.bottom, &s);
         }
+        BitBlt(screen, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, old);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(dc);
         EndPaint(h, &ps);
     }
+}
+
+/// # Safety
+/// `dc` 是有效的内存 DC
+unsafe fn draw(dc: HDC, w: i32, h: i32, s: &Scene) {
+    let (sw, sh) = (s.w as i32, s.h as i32);
+    if sw > 0 && sh > 0 && s.pixels.len() == s.w as usize * s.h as usize * 4 {
+        // 铺满屏幕，多出来的两边裁掉
+        let k = (w as f64 / sw as f64).max(h as f64 / sh as f64);
+        let (dw, dh) = ((sw as f64 * k).ceil() as i32, (sh as f64 * k).ceil() as i32);
+        // SAFETY: 像素长度已核对，负高度 = 自上而下
+        unsafe {
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = sw;
+            bi.bmiHeader.biHeight = -sh;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, null_mut());
+            StretchDIBits(
+                dc,
+                (w - dw) / 2,
+                (h - dh) / 2,
+                dw,
+                dh,
+                0,
+                0,
+                sw,
+                sh,
+                s.pixels.as_ptr() as *const _,
+                &bi,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+    }
+    let u = unit(w as f64, h as f64);
+    let px = |v: f64| (v * u).round() as i32;
+    let text = |face: &str, s: &str, size: f64, weight: i32, color: u32, top: i32| {
+        // SAFETY: 字体用完释放，字符串以 NUL 结尾
+        unsafe {
+            let face = wide(face);
+            let f = CreateFontW(-px(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, ANTIALIASED_QUALITY as u32, 0, face.as_ptr());
+            let old = SelectObject(dc, f as HGDIOBJ);
+            SetBkMode(dc, TRANSPARENT as _);
+            SetTextColor(dc, color);
+            let s = wide(s);
+            let mut b = RECT { left: px(40.0), right: w - px(40.0), top, bottom: h };
+            DrawTextW(dc, s.as_ptr(), -1, &mut b, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(dc, old);
+            DeleteObject(f as HGDIOBJ);
+        }
+    };
+    const UI: &str = "Microsoft YaHei UI";
+    if s.headline.is_empty() {
+        let (mo, d, wk, hh, mm) = now();
+        let (time, date) = clock(s.en, mo, d, wk, hh, mm);
+        text("Segoe UI Light", &time, 188.0, 300, 0x00FF_FFFF, px(90.0));
+        text(UI, &date, 34.0, 400, 0x00FF_FFFF, px(338.0));
+    } else {
+        text(UI, &s.headline, 96.0, 700, 0x00FF_FFFF, h / 2 - px(150.0));
+    }
+    text(UI, &s.title, 54.0, 400, 0x00FF_FFFF, h - px(208.0));
+    text(UI, &s.detail, 40.0, 400, 0x00E8_E8E8, h - px(122.0));
 }
 
 /// 现在是不是普通桌面（不是 Ctrl+Alt+Del / 锁屏 / UAC 的安全桌面）
@@ -371,10 +462,10 @@ fn on_user_desktop() -> bool {
     }
 }
 
-fn run(texts: Texts, on_event: OnEvent, tx: mpsc::Sender<Result<u32, Fail>>) {
-    TEXTS.set(Some(texts));
+fn run(scene: Scene, next: Arc<Mutex<Option<Scene>>>, on_event: OnEvent, tx: mpsc::Sender<Result<u32, Fail>>) {
+    SCENE.set(Some(Arc::new(scene)));
     CTRL_ALT_AT.store(0, Ordering::Relaxed);
-    WIN_L.store(false, Ordering::Relaxed);
+    EXIT_KEY.store(false, Ordering::Relaxed);
     let started = Hooks::install().and_then(|h| cover().map(|c| (h, c)));
     let (mut hooks, mut covers) = match started {
         Ok(v) => v,
@@ -393,6 +484,7 @@ fn run(texts: Texts, on_event: OnEvent, tx: mpsc::Sender<Result<u32, Fail>>) {
     };
     let mut ticks = 0u32;
     let mut told = false;
+    let mut minute = now().4;
     let mut tell = |e: Event| {
         // 结束类的事件只报一次，之后等调用方 drop
         if !std::mem::replace(&mut told, true) {
@@ -411,7 +503,7 @@ fn run(texts: Texts, on_event: OnEvent, tx: mpsc::Sender<Result<u32, Fail>>) {
             tell(Event::Locked);
             continue;
         }
-        if WIN_L.swap(false, Ordering::Relaxed) {
+        if EXIT_KEY.swap(false, Ordering::Relaxed) {
             tell(Event::LocalExit);
             continue;
         }
@@ -438,6 +530,18 @@ fn run(texts: Texts, on_event: OnEvent, tx: mpsc::Sender<Result<u32, Fail>>) {
             DISPLAY_CHANGED.set(false);
         }
         raise(&covers);
+        let scene = next.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let m = now().4;
+        if scene.is_some() || m != minute {
+            minute = m;
+            if let Some(s) = scene {
+                SCENE.set(Some(Arc::new(s)));
+            }
+            for h in &covers {
+                // SAFETY: 本线程建的窗口；整屏在内存里画好再贴，不需要先擦背景
+                unsafe { InvalidateRect(*h, null(), 0) };
+            }
+        }
         if ticks % REHOOK_TICKS == 0 {
             match Hooks::install() {
                 Ok(h) => hooks = h,

@@ -3580,6 +3580,7 @@ name = "ppdesk-host"
 version = "0.2.15"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "log",
  "png",
@@ -3643,6 +3644,8 @@ dependencies = [
  "ppdesk-lock",
  "ppdesk-media",
  "windows-sys 0.61.2",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

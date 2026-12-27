@@ -8,7 +8,7 @@
 
 use ppdesk_core::i18n::pick;
 use ppdesk_core::Core;
-use ppdesk_privacy::{Event, Shield, Texts};
+use ppdesk_privacy::{Event, Look, Shield};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,21 +26,32 @@ struct Inner {
 #[derive(Default)]
 pub struct PrivacyMgr(Mutex<Inner>);
 
-fn texts() -> Texts {
+/// 屏保画面。背景由控制端选；底部两行（谁在用、怎么退出）始终显示，对方换不掉
+fn look(app: &AppHandle, saver: &str, image: Vec<u8>) -> Look {
     let detail = if cfg!(windows) {
-        pick(
-            "键盘和鼠标已停用。按 Ctrl+Alt+Del 可结束远程并锁屏",
-            "The keyboard and mouse are turned off. Press Ctrl+Alt+Del to end the session and lock this computer",
-        )
+        pick("键盘和鼠标已停用，按 Ctrl+Alt+P 可结束远程并锁屏", "Keyboard and mouse are off. Press Ctrl+Alt+P to end the session and lock")
     } else {
         pick(
-            "键盘和鼠标已停用。按 Control+Command+Q 可结束远程并锁屏",
-            "The keyboard and mouse are turned off. Press Control+Command+Q to end the session and lock this computer",
+            "键盘和鼠标已停用，按 Control+Option+P 可结束远程并锁屏",
+            "Keyboard and mouse are off. Press Control+Option+P to end the session and lock",
         )
     };
-    Texts {
-        title: pick("PPDesk 正在远程使用，屏幕已隐藏", "PPDesk is in use remotely. The screen is hidden").into(),
+    let jpeg = match saver {
+        "custom" => image,
+        "black" => vec![],
+        _ => {
+            let name = if ["hills", "dunes", "clouds", "busy"].contains(&saver) { saver } else { "lake" };
+            app.asset_resolver().get(format!("assets/privacy/{name}.jpg")).map(|a| a.bytes).unwrap_or_default()
+        }
+    };
+    let headline =
+        if saver == "busy" { pick("正在远程工作，请勿触碰电脑", "Working remotely. Please don't touch") } else { "" };
+    Look {
+        title: pick("PPDesk 正在远程使用这台电脑", "PPDesk is using this computer remotely").into(),
         detail: detail.into(),
+        headline: headline.into(),
+        en: pick("", "en") == "en",
+        jpeg,
     }
 }
 
@@ -72,15 +83,15 @@ impl PrivacyMgr {
         })
     }
 
-    /// 控制端点了开关
-    pub fn request(app: &AppHandle, conn_id: &str, on: bool) {
-        let (app, conn_id) = (app.clone(), conn_id.to_string());
+    /// 控制端点了开关，或开着时换了屏保
+    pub fn request(app: &AppHandle, conn_id: &str, on: bool, saver: &str, image: Vec<u8>) {
+        let (app, conn_id, saver) = (app.clone(), conn_id.to_string(), saver.to_string());
         spawn(move || {
             let mgr = app.state::<PrivacyMgr>();
             let mut g = mgr.lock();
             let hosts = app.state::<crate::host::HostManager>();
             if on {
-                if let Err(code) = mgr.turn_on(&app, &mut g, &conn_id) {
+                if let Err(code) = mgr.turn_on(&app, &mut g, &conn_id, look(&app, &saver, image)) {
                     log::warn!("[privacy] 没有开启：{code}");
                     hosts.privacy_one(&conn_id, state(g.shield.is_some(), code));
                     return;
@@ -99,7 +110,7 @@ impl PrivacyMgr {
         });
     }
 
-    fn turn_on(&self, app: &AppHandle, g: &mut Inner, conn_id: &str) -> Result<(), &'static str> {
+    fn turn_on(&self, app: &AppHandle, g: &mut Inner, conn_id: &str, look: Look) -> Result<(), &'static str> {
         if !app.state::<Core>().with(|a| a.sm.store.data.allow_privacy) {
             return Err("not-allowed");
         }
@@ -110,12 +121,15 @@ impl PrivacyMgr {
         if !app.state::<crate::host::HostManager>().has(conn_id) {
             return Err("failed");
         }
-        if g.shield.is_none() {
+        if let Some(s) = &g.shield {
+            s.set_look(look);
+            ppdesk_media::set_excluded_windows(s.window_ids());
+        } else {
             g.gen += 1;
             let gen = g.gen;
             let (main, ev) = (app.clone(), app.clone());
             let shield = Shield::start(
-                texts(),
+                look,
                 Arc::new(move |f| {
                     let _ = main.run_on_main_thread(f);
                 }),

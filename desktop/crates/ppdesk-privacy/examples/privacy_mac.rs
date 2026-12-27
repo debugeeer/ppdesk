@@ -37,7 +37,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod test {
     use ppdesk_media::{CaptureParams, Frame, FrameData, FrameSink};
-    use ppdesk_privacy::{lock_screen, OnMain, Shield, Texts};
+    use ppdesk_privacy::{lock_screen, Look, OnMain, Shield};
     use std::ffi::c_void;
     use std::process::Command;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -96,9 +96,11 @@ mod test {
         physical("1-before");
         let before = remote("远程-遮罩前");
         let s = Shield::start(
-            Texts {
-                title: "PPDesk 正在远程使用，屏幕已隐藏".into(),
-                detail: "键盘和鼠标已停用。按 Control+Command+Q 可结束远程并锁屏".into(),
+            Look {
+                title: "PPDesk 正在远程使用这台电脑".into(),
+                detail: "键盘和鼠标已停用。按 Control+Option+P 可结束远程并锁屏".into(),
+                jpeg: include_bytes!("../../../ui/assets/privacy/lake.jpg").to_vec(),
+                ..Default::default()
             },
             on_main,
             Arc::new(|e| println!("事件 {e:?}")),
@@ -110,13 +112,26 @@ mod test {
         let raw = remote("远程-未排除");
         ppdesk_media::set_excluded_windows(s.window_ids());
         let after = remote("远程-已排除");
+        // 换一款：窗口重建后按新编号排除，远程画面仍不受影响
+        s.set_look(Look {
+            title: "PPDesk 正在远程使用这台电脑".into(),
+            detail: "键盘和鼠标已停用。按 Control+Option+P 可结束远程并锁屏".into(),
+            headline: "正在远程工作，请勿触碰电脑".into(),
+            jpeg: include_bytes!("../../../ui/assets/privacy/busy.jpg").to_vec(),
+            ..Default::default()
+        });
+        ppdesk_media::set_excluded_windows(s.window_ids());
+        sleep(500);
+        physical("3-changed");
+        let changed = remote("远程-换屏保后");
         let locked = lock_screen();
         println!("锁屏 {locked}");
         drop(s);
         sleep(500);
         println!("遮罩已撤，当前锁屏 {}", ppdesk_privacy::screen_locked());
-        assert!(raw < 20.0, "不排除时应抓到遮罩");
+        assert!((raw - before).abs() > 3.0, "不排除时应抓到遮罩");
         assert!((before - after).abs() < 8.0, "远程画面应不受遮罩影响");
+        assert!((before - changed).abs() < 8.0, "换屏保后远程画面应不受影响");
         assert!(locked, "应能锁屏");
         println!("全部通过");
     }

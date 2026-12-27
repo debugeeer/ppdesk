@@ -1410,7 +1410,7 @@
   function clamp01(v) { return Math.min(1, Math.max(0, v)); }
 
   function isOverUi(target) {
-    return !!(target && target.closest && target.closest('#toolbar-wrap, #transfers, #toasts, .panel-layer'));
+    return !!(target && target.closest && target.closest('#toolbar-wrap, #transfers, #toasts, .panel-layer, .saver-mask'));
   }
 
   function scheduleFlush() {
@@ -2035,6 +2035,9 @@
       case 'privacy':
         togglePrivacy();
         break;
+      case 'saver':
+        saverDialog();
+        break;
       case 'ssh':
         sshPair();
         break;
@@ -2071,7 +2074,7 @@
 
   function onPrivacyCaps(m) {
     privacy = { support: m.support === true, allowed: m.allowed === true, on: m.on === true, busy: false };
-    $('btn-privacy').hidden = false; // 旧版被控端不发这条，菜单里就没有这一项
+    $('btn-privacy').hidden = $('btn-saver').hidden = false; // 旧版被控端不发这条，菜单里就没有这一项
     renderPrivacy();
   }
 
@@ -2095,6 +2098,7 @@
     privacy.busy = false;
     renderPrivacy();
     if (m.reason) toast(privacyWhy(m.reason), 5000);
+    else if (privacy.on && was) toast(t('屏保已更换'), 2000);
     else if (privacy.on && !was) toast(t('隐私屏已开启：对方屏幕已遮住，断开后会自动锁屏'), 4000);
     else if (!privacy.on && was) toast(t('隐私屏已关闭：对方屏幕恢复显示'), 3000);
   }
@@ -2102,14 +2106,150 @@
   function togglePrivacy() {
     if (privacy.busy) return;
     if (!privacy.on && !privacy.support) { toast(privacyWhy('unsupported'), 5000); return; }
+    sendPrivacy(!privacy.on);
+  }
+
+  function sendPrivacy(on) {
     // 允许与否以被控端当时的设置为准，这里不拦
     privacy.busy = true;
-    sendCtrl({ t: 'privacy', on: !privacy.on });
-    toast(privacy.on ? t('正在关闭隐私屏…') : t('正在开启隐私屏…'), 1500);
+    if (on && saver.id === 'custom') {
+      // 图片分段发（控制通道单条消息不能太大），发完再开
+      var parts = saver.image.match(/[^]{1,16000}/g) || [];
+      parts.forEach(function (d, i) { sendCtrl({ t: 'privacy-img', i: i, n: parts.length, d: d }); });
+    }
+    sendCtrl({ t: 'privacy', on: on, saver: saver.id });
+    toast(!on ? t('正在关闭隐私屏…') : privacy.on ? t('正在更换屏保…') : t('正在开启隐私屏…'), 1500);
     setTimer('privacy', function () {
       privacy.busy = false;
       toast(t('对方没有回应，隐私屏状态未改变'), 4000);
-    }, 12000);
+    }, on && saver.id === 'custom' ? 30000 : 12000);
+  }
+
+  /* 屏保：选哪款记在本机，下次直接用 */
+  var SAVERS = ['lake', 'hills', 'dunes', 'clouds', 'busy', 'black'];
+  var saver = { id: 'lake', image: '' };
+  try {
+    saver.image = localStorage.getItem('ppdesk.viewer.saverImage') || '';
+    var savedSaver = localStorage.getItem('ppdesk.viewer.saver');
+    if (SAVERS.indexOf(savedSaver) >= 0 || (savedSaver === 'custom' && saver.image)) saver.id = savedSaver;
+  } catch (e) { /* ignore */ }
+
+  function saverName(id) {
+    switch (id) {
+      case 'hills': return t('远山晨雾');
+      case 'dunes': return t('黄昏沙丘');
+      case 'clouds': return t('云海');
+      case 'busy': return t('请勿触碰');
+      case 'black': return t('纯黑');
+      case 'custom': return t('我的图片');
+      default: return t('月夜湖面');
+    }
+  }
+
+  /** 用户选的图片 → 1920×1080 的 JPEG（base64）：居中裁切；上下压暗，保证时间和提示文字清楚 */
+  function readSaverImage(file) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      var url = URL.createObjectURL(file);
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('image')); };
+      img.onload = function () {
+        URL.revokeObjectURL(url);
+        var c = document.createElement('canvas');
+        c.width = 1920; c.height = 1080;
+        var g = c.getContext('2d');
+        var k = Math.max(1920 / img.naturalWidth, 1080 / img.naturalHeight);
+        var w = img.naturalWidth * k, h = img.naturalHeight * k;
+        g.fillRect(0, 0, 1920, 1080);
+        g.drawImage(img, (1920 - w) / 2, (1080 - h) / 2, w, h);
+        [[0, 480, 0.42, 0], [760, 1080, 0, 0.68]].forEach(function (s) {
+          var a = g.createLinearGradient(0, s[0], 0, s[1]);
+          a.addColorStop(0, 'rgba(6,14,28,' + s[2] + ')'); a.addColorStop(1, 'rgba(6,14,28,' + s[3] + ')');
+          g.fillStyle = a; g.fillRect(0, s[0], 1920, s[1] - s[0]);
+        });
+        for (var q = 0.86; q > 0.3; q -= 0.12) {
+          var d = c.toDataURL('image/jpeg', q).split(',')[1];
+          if (d.length < 1000000) return resolve(d);
+        }
+        reject(new Error('size'));
+      };
+      img.src = url;
+    });
+  }
+
+  function saverDialog() {
+    var old = document.querySelector('.saver-mask');
+    if (old) old.remove();
+    var pick = { id: saver.id, image: saver.image };
+    var mask = document.createElement('div');
+    mask.className = 'saver-mask';
+    mask.innerHTML = '<div class="saver-dlg" role="dialog" aria-modal="true"><div class="saver-head"><h3></h3><button type="button" class="saver-x"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>' +
+      '<div class="saver-body"><p class="saver-sub"></p><div class="saver-grid mine"></div><p class="saver-sub"></p><div class="saver-grid presets"></div></div>' +
+      '<div class="saver-foot"><button type="button" class="ssh-btn primary"></button></div><input type="file" accept="image/jpeg,image/png" hidden></div>';
+    var q = function (s) { return mask.querySelector(s); };
+    var file = q('input');
+    q('h3').textContent = t('隐私屏保');
+    q('.saver-x').title = t('关闭');
+    mask.querySelectorAll('.saver-sub')[0].textContent = t('自定义');
+    mask.querySelectorAll('.saver-sub')[1].textContent = t('预设');
+    q('.primary').textContent = privacy.on ? t('更换屏保') : t('确定并启用隐私屏');
+
+    function card(id, src) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'saver-card' + (id === pick.id ? ' on' : '');
+      b.setAttribute('aria-pressed', id === pick.id ? 'true' : 'false');
+      b.innerHTML = '<span class="saver-pic"><img alt=""></span><span class="saver-name"></span>';
+      b.querySelector('img').src = src;
+      b.querySelector('.saver-name').textContent = saverName(id);
+      // 缩略图上也画时间，和实际画面一致
+      var x = document.createElement('span');
+      x.className = id === 'busy' ? 'saver-big' : 'saver-clock';
+      x.textContent = id === 'busy' ? t('请勿触碰') : new Date().toTimeString().slice(0, 5);
+      b.querySelector('.saver-pic').appendChild(x);
+      b.onclick = function () { pick.id = id; draw(); };
+      return b;
+    }
+    function draw() {
+      var mine = q('.mine'), list = q('.presets');
+      mine.textContent = ''; list.textContent = '';
+      if (pick.image) mine.appendChild(card('custom', 'data:image/jpeg;base64,' + pick.image));
+      var add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'saver-card saver-add';
+      add.innerHTML = '<span class="saver-pic"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></span><span class="saver-name"></span>';
+      add.querySelector('.saver-name').textContent = pick.image ? t('换一张图片') : t('选择图片');
+      add.onclick = function () { file.click(); };
+      mine.appendChild(add);
+      SAVERS.forEach(function (id) { list.appendChild(card(id, '../assets/privacy/' + id + '.jpg')); });
+    }
+    file.onchange = function () {
+      var f = file.files[0];
+      file.value = '';
+      if (!f) return;
+      readSaverImage(f).then(function (d) { pick.image = d; pick.id = 'custom'; draw(); }, function () { toast(t('这张图片打不开，请换一张 JPG 或 PNG'), 4000); });
+    };
+    function close() { document.removeEventListener('keydown', onKey, true); mask.remove(); }
+    // 弹窗开着时按键不发给对方
+    function onKey(e) {
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); close(); }
+    }
+    document.addEventListener('keydown', onKey, true);
+    q('.saver-x').onclick = close;
+    mask.onclick = function (e) { if (e.target === mask) close(); };
+    q('.primary').onclick = function () {
+      if (privacy.busy) return;
+      if (!privacy.support) { close(); toast(privacyWhy('unsupported'), 5000); return; }
+      saver = pick;
+      try {
+        localStorage.setItem('ppdesk.viewer.saver', saver.id);
+        localStorage.setItem('ppdesk.viewer.saverImage', saver.image);
+      } catch (e) { /* 存不下就只在这次用 */ }
+      close();
+      sendPrivacy(true);
+    };
+    draw();
+    document.body.appendChild(mask);
   }
 
   /* ---------- SSH 配对：给对方电脑一把专用密钥，配对后直接用 ssh 命令登录 ---------- */

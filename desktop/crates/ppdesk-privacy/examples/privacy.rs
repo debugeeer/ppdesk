@@ -11,7 +11,7 @@ fn main() {
     use ppdesk_input::RawInjector;
     use ppdesk_lock::Op;
     use ppdesk_media::{CaptureParams, Frame, FrameData, FrameSink};
-    use ppdesk_privacy::{screen_locked, Shield, Texts, TEST_VISIBLE};
+    use ppdesk_privacy::{screen_locked, Look, Shield, TEST_VISIBLE};
     use std::io::{BufRead, BufReader};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
@@ -21,9 +21,11 @@ fn main() {
     let start = |prefix: &str| {
         let t = Instant::now();
         let s = Shield::start(
-            Texts {
-                title: format!("{prefix}PPDesk 正在远程使用，屏幕已隐藏"),
-                detail: "键盘和鼠标已停用。按 Ctrl+Alt+Del 可结束远程并锁屏".into(),
+            Look {
+                title: format!("{prefix}PPDesk 正在远程使用这台电脑"),
+                detail: "键盘和鼠标已停用。按 Ctrl+Alt+P 可结束远程并锁屏".into(),
+                jpeg: include_bytes!("../../../ui/assets/privacy/lake.jpg").to_vec(),
+                ..Default::default()
             },
             Arc::new(|f| f()),
             Arc::new(|e| println!("事件 {e:?}")),
@@ -57,6 +59,12 @@ fn main() {
         println!("{name}: 非黑像素 {:.1}%，路径 {}", lit * 100.0, cap.path());
         lit
     };
+    // 两张图里亮度差超过 12 的像素比例
+    let differ = |a: &str, b: &str| -> f64 {
+        let read = |n: &str| std::fs::read(dir.join(format!("{n}.pgm"))).unwrap();
+        let (a, b) = (read(a), read(b));
+        a.iter().zip(&b).filter(|(x, y)| x.abs_diff(**y) > 12).count() as f64 / a.len() as f64
+    };
     let mut inj = RawInjector::default();
     sleep(2500);
     let before = shot("1-before");
@@ -76,14 +84,14 @@ fn main() {
 
     let s = start(TEST_VISIBLE);
     sleep(1500);
-    let physical = shot("3-physical-view");
+    shot("3-physical-view");
     let mut start_menu = || {
         inj.inject(Op::Key { vk: 0x5B, ext: true, down: true });
         inj.inject(Op::Key { vk: 0x5B, ext: true, down: false });
         sleep(2500);
     };
     start_menu();
-    let menu = shot("4-physical-start-menu");
+    shot("4-physical-start-menu");
     start_menu();
     drop(s);
     sleep(1000);
@@ -106,8 +114,11 @@ fn main() {
     assert!(before > 0.2 && (before - remote).abs() < 0.1, "远程画面应不受遮罩影响");
     assert!((p.x - 200).abs() <= 1 && (p.y - 200).abs() <= 1, "注入的鼠标应放行");
     assert!(quiet_off, "正常关闭不应锁屏");
-    assert!(physical < 0.1, "显示器上应只剩遮罩");
-    assert!(menu < physical + 0.02, "开始菜单露出来了");
+    // 屏保只有时间会变；开始菜单露出来会差一大片
+    let leak = differ("3-physical-view", "4-physical-start-menu");
+    println!("打开开始菜单前后，显示器画面差异 {:.1}%", leak * 100.0);
+    assert!(differ("1-before", "3-physical-view") > 0.5, "显示器上应是屏保，不是桌面");
+    assert!(leak < 0.02, "开始菜单露出来了");
     assert!(line.contains("开启用时") && locked, "主程序被结束后应锁屏");
     println!("全部通过");
 }

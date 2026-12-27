@@ -68,8 +68,8 @@ impl HostEnv for Env {
         Some(self.app.state::<crate::privacy::PrivacyMgr>().caps(&self.core))
     }
 
-    fn privacy_request(&self, conn_id: &str, on: bool) {
-        crate::privacy::PrivacyMgr::request(&self.app, conn_id, on);
+    fn privacy_request(&self, conn_id: &str, on: bool, saver: &str, image: Vec<u8>) {
+        crate::privacy::PrivacyMgr::request(&self.app, conn_id, on, saver, image);
     }
 
     fn download_dir(&self) -> std::path::PathBuf {

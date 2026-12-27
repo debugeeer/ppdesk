@@ -226,6 +226,8 @@ struct Session {
     connect_deadline: Option<Instant>,
     net: NetRecovery,
     ctrl_open: bool,
+    /// 控制端传来的自定义屏保
+    saver_image: SaverImage,
     /// 本机 NAT 探测结果（ctrl 通道开了就发给控制端）
     nat: Option<Value>,
     /// 已把 SSH 配对请求交给本机用户，等答复
@@ -242,6 +244,47 @@ struct Session {
     pli_task: bool,
     got_pong: bool,
     started: Instant,
+}
+
+/// 自定义屏保图（JPEG）：base64 分段经 ctrl 按顺序发来 `{t:'privacy-img', i, n, d}`，i = 0 重新开始
+#[derive(Default)]
+struct SaverImage {
+    text: String,
+    next: u64,
+    total: u64,
+}
+
+/// base64 文本上限（约 1.5MB 图片）
+const SAVER_MAX: usize = 2 * 1024 * 1024;
+
+impl SaverImage {
+    fn push(&mut self, msg: &Value) {
+        let n = |k: &str| msg.get(k).and_then(|v| v.as_u64()).unwrap_or(u64::MAX);
+        let (i, total, d) = (n("i"), n("n"), msg.get("d").and_then(|v| v.as_str()).unwrap_or(""));
+        if i == 0 {
+            *self = SaverImage { total, ..Default::default() };
+        }
+        if i != self.next || total != self.total || i >= total || self.text.len() + d.len() > SAVER_MAX {
+            *self = SaverImage::default();
+            return;
+        }
+        self.text.push_str(d);
+        self.next += 1;
+    }
+
+    /// 没收全、不是 JPEG 时为空（显示纯黑）
+    fn jpeg(&self) -> Vec<u8> {
+        use base64::Engine;
+        if self.total == 0 || self.next != self.total {
+            return vec![];
+        }
+        let v = base64::engine::general_purpose::STANDARD.decode(&self.text).unwrap_or_default();
+        if v.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            v
+        } else {
+            vec![]
+        }
+    }
 }
 
 /// 连上后的断网重连 / 中转切回直连状态
@@ -475,6 +518,7 @@ impl Session {
             connect_deadline: Some(Instant::now() + CONNECT_TIMEOUT),
             net: NetRecovery::default(),
             ctrl_open: false,
+            saver_image: SaverImage::default(),
             nat: None,
             ssh_pair_pending: false,
             ready: false,
@@ -1794,9 +1838,12 @@ impl Session {
             }
             "privacy" => {
                 if let Some(on) = msg.get("on").and_then(|v| v.as_bool()) {
-                    self.env.privacy_request(&self.cfg.conn_id, on);
+                    let saver = msg.get("saver").and_then(|v| v.as_str()).unwrap_or("");
+                    let image = if saver == "custom" { self.saver_image.jpeg() } else { vec![] };
+                    self.env.privacy_request(&self.cfg.conn_id, on, saver, image);
                 }
             }
+            "privacy-img" => self.saver_image.push(&msg),
             "res-get" => self.spawn_res_list(),
             "res-set" | "res-reset" => {
                 if let Some(r) = self.set_resolution(&msg, t == "res-reset") {
@@ -2011,6 +2058,22 @@ mod tests {
         assert_eq!(plain, json!({"t": "toast", "msg": "找不到该显示器"}), "没有 code 时与旧格式完全一致");
         let no_args = toast_json("Windows 系统限制，无法远程发送 Ctrl+Alt+Del", Some("ctrl-alt-del-blocked"), Value::Null);
         assert!(no_args.get("args").is_none(), "没有参数时不带 args");
+    }
+
+    #[test]
+    fn saver_image_needs_all_parts_in_order() {
+        let part = |i: u64, n: u64, d: &str| json!({"t": "privacy-img", "i": i, "n": n, "d": d});
+        let mut s = SaverImage::default();
+        // FF D8 FF E0 00 10 = "/9j/4AAQ"
+        s.push(&part(0, 2, "/9j/"));
+        assert!(s.jpeg().is_empty(), "没收全");
+        s.push(&part(1, 2, "4AAQ"));
+        assert_eq!(s.jpeg(), [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+        s.push(&part(0, 3, "/9j/"));
+        s.push(&part(2, 3, "4AAQ"));
+        assert!(s.jpeg().is_empty(), "缺了中间一段");
+        s.push(&part(0, 1, "aGVsbG8="));
+        assert!(s.jpeg().is_empty(), "不是 JPEG");
     }
 
     #[test]

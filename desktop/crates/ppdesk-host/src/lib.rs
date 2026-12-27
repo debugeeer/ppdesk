@@ -53,9 +53,9 @@ pub trait HostEnv: Send + Sync + 'static {
     fn privacy_caps(&self) -> Option<Value> {
         None
     }
-    /// 控制端开 / 关隐私屏。不阻塞；结果由应用壳经 [`HostSession::privacy`] 送回
-    fn privacy_request(&self, conn_id: &str, on: bool) {
-        let _ = (conn_id, on);
+    /// 控制端开 / 关隐私屏，或开着时换屏保（saver = 预设名，`custom` 时 image 是它传来的 JPEG）。不阻塞；结果由应用壳经 [`HostSession::privacy`] 送回
+    fn privacy_request(&self, conn_id: &str, on: bool, saver: &str, image: Vec<u8>) {
+        let _ = (conn_id, on, saver, image);
     }
     /// 接收文件的保存目录（「下载」，测试时 PPDESK_DOWNLOAD_DIR）
     fn download_dir(&self) -> PathBuf;
