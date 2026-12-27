@@ -359,7 +359,7 @@ fn watch(
             continue;
         }
         beat += 1;
-        if beat % 5 == 0 {
+        if beat.is_multiple_of(5) {
             let en = look.lock().unwrap_or_else(|e| e.into_inner()).en;
             on_main(Box::new(move || tick(en)));
         }

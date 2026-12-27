@@ -109,6 +109,7 @@ fn main() {
         sleep(50);
     }
     let locked = screen_locked();
+    let _ = child.wait();
     println!("强制结束后锁屏 {locked}，{} ms", t.elapsed().as_millis());
 
     assert!(before > 0.2 && (before - remote).abs() < 0.1, "远程画面应不受遮罩影响");

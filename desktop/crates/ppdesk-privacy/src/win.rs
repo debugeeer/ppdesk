@@ -542,7 +542,7 @@ fn run(scene: Scene, next: Arc<Mutex<Option<Scene>>>, on_event: OnEvent, tx: mps
                 unsafe { InvalidateRect(*h, null(), 0) };
             }
         }
-        if ticks % REHOOK_TICKS == 0 {
+        if ticks.is_multiple_of(REHOOK_TICKS) {
             match Hooks::install() {
                 Ok(h) => hooks = h,
                 Err(e) => {
