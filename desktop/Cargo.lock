@@ -3631,6 +3631,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppdesk-privacy"
+version = "0.2.15"
+dependencies = [
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "ppdesk-input",
+ "ppdesk-lock",
+ "ppdesk-media",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ppdesk-rtc"
 version = "0.2.15"
 dependencies = [

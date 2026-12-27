@@ -8,6 +8,7 @@ members = [
   "crates/ppdesk-media",
   "crates/ppdesk-input",
   "crates/ppdesk-lock",
+  "crates/ppdesk-privacy",
   "crates/ppdesk-host",
   "crates/ppdesk-rtc",
   "crates/ppdesk-viewer",
@@ -29,6 +30,7 @@ ppdesk-core = { path = "crates/ppdesk-core" }
 ppdesk-media = { path = "crates/ppdesk-media" }
 ppdesk-input = { path = "crates/ppdesk-input" }
 ppdesk-lock = { path = "crates/ppdesk-lock" }
+ppdesk-privacy = { path = "crates/ppdesk-privacy" }
 ppdesk-host = { path = "crates/ppdesk-host" }
 ppdesk-rtc = { path = "crates/ppdesk-rtc" }
 ppdesk-viewer = { path = "crates/ppdesk-viewer" }

@@ -1,0 +1,141 @@
+//! 隐私屏：远程期间给被控电脑的每台显示器盖一层全屏遮罩（抓屏时排除，远程画面照常），并停用本地键鼠。
+//!
+//! - Windows：遮罩窗口设 `WDA_EXCLUDEFROMCAPTURE`（Win10 2004 起），低级键鼠钩子只放行注入的事件；
+//! - macOS：遮罩窗口的编号交给抓屏过滤器排除（macOS 15 起 `sharingType = none` 对 ScreenCaptureKit 不再有效），
+//!   事件监听只放行程序注入的事件。
+//!
+//! 遮罩盖不上就返回错误，绝不能让对方误以为已经隐藏。按键内容不写日志。
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as imp;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as imp;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod imp {
+    use super::*;
+    pub struct Shield;
+    impl Shield {
+        pub fn start(_: Texts, _: OnMain, _: OnEvent) -> Result<Shield, Fail> {
+            Err(Fail::Unsupported)
+        }
+        pub fn window_ids(&self) -> Vec<u32> {
+            vec![]
+        }
+    }
+    pub fn supported() -> bool {
+        false
+    }
+    pub fn screen_locked() -> bool {
+        false
+    }
+    pub fn request_lock() {}
+}
+
+/// 正在生效的隐私屏；drop 即撤掉遮罩、恢复本地键鼠
+pub use imp::Shield;
+/// 本机系统能不能用隐私屏
+pub use imp::supported;
+/// 当前会话是否已锁屏
+pub use imp::screen_locked;
+
+#[cfg(all(windows, debug_assertions))]
+#[doc(hidden)]
+pub use win::CAPTURE_COVER_FOR_TEST;
+
+/// 遮罩上的文字
+#[derive(Clone, Debug)]
+pub struct Texts {
+    pub title: String,
+    pub detail: String,
+}
+
+/// 把闭包放到主线程执行（macOS 的窗口只能在主线程建）
+pub type OnMain = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+pub type OnEvent = Arc<dyn Fn(Event) + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// 坐在电脑前的人按了应急键：结束远程并锁屏
+    LocalExit,
+    /// 系统已锁屏：要让出键盘给本机用户输密码
+    Locked,
+    /// 显示器变了、遮罩重建过（macOS 要按新的窗口编号重开抓屏）
+    Rebuilt,
+    /// 遮罩或键鼠拦截失效
+    Lost,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fail {
+    /// 系统版本不支持
+    Unsupported,
+    /// macOS 没有「辅助功能」权限，拦不住本地键鼠
+    NoAccessibility,
+    Other(String),
+}
+
+impl Fail {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Fail::Unsupported => "unsupported",
+            Fail::NoAccessibility => "accessibility",
+            Fail::Other(_) => "failed",
+        }
+    }
+}
+
+/// 锁屏并等系统确认；没锁成返回 false
+pub fn lock_screen() -> bool {
+    let start = Instant::now();
+    let mut asked: Option<Instant> = None;
+    while start.elapsed() < Duration::from_secs(6) {
+        if screen_locked() {
+            return true;
+        }
+        if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            imp::request_lock();
+            asked = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// 本地按键 / 鼠标键：遮罩出现前就按着的，抬起要放行，否则系统会以为一直按着（粘键）
+#[derive(Default)]
+pub(crate) struct Held([u64; 4]);
+
+impl Held {
+    /// 返回这个事件要不要拦掉
+    pub(crate) fn block(&mut self, code: usize, down: bool) -> bool {
+        let (i, bit) = ((code >> 6) & 3, 1u64 << (code & 63));
+        if down {
+            self.0[i] |= bit;
+            return true;
+        }
+        let seen = self.0[i] & bit != 0;
+        self.0[i] &= !bit;
+        seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_held_before_shield_can_be_released() {
+        let mut h = Held::default();
+        assert!(!h.block(0xA2, false), "之前按着的键，抬起要放行");
+        assert!(h.block(0xA2, true));
+        assert!(h.block(0xA2, false), "拦了按下，抬起也要拦");
+        assert!(!h.block(0xA2, false));
+    }
+}

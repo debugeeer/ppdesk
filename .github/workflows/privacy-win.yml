@@ -1,0 +1,50 @@
+name: Windows 隐私屏整机测试
+
+# 在一次性的 Windows 虚拟机上真的盖遮罩、抓屏对比、锁屏
+on:
+  push:
+    branches: [feat/privacy-screen]
+    paths: ['desktop/**', '.github/workflows/privacy-win.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: privacy-win-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: desktop
+        shell: pwsh
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          shared-key: privacy-${{ matrix.os }}
+      - run: cargo test -p ppdesk-privacy
+      - run: cargo build -p ppdesk-privacy --example privacy
+      - name: 盖遮罩 → 抓屏对比 → 锁屏
+        run: |
+          New-Item -ItemType Directory -Force shots | Out-Null
+          & target\debug\examples\privacy.exe shots
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: privacy-${{ matrix.os }}
+          path: desktop/shots/
+          if-no-files-found: warn
