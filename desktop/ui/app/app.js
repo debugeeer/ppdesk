@@ -1487,6 +1487,8 @@
       '<span class="switch"><input type="checkbox" id="st-login"><span class="slider"></span></span></div>' +
       (api.platform === 'win' && api.lockControl ? '<div class="form-row form-inline"><div><span class="form-label">' + t('锁屏后也能远程控制') + '</span><div class="form-help" style="margin-top:0">' + t('电脑锁屏后，对方仍能看到锁屏界面并输入密码解锁。需要安装一个系统服务，会弹出管理员授权。') + '</div><div class="form-help" id="st-lock-note"></div></div>' +
       '<button type="button" class="btn" id="st-lock" disabled>' + t('检测中…') + '</button></div>' : '') +
+      (s.allowPrivacy !== undefined ? '<div class="form-row form-inline"><div><span class="form-label">' + t('允许隐私屏') + '</span><div class="form-help" style="margin-top:0">' + t('远程控制时，对方可以遮住这台电脑的屏幕并停用本地键盘鼠标，断开后自动锁屏。只建议在远程自己的电脑时打开。') + (api.platform === 'win' ? t('需要安装系统服务，会弹出管理员授权，并同时启用「锁屏后也能远程控制」。') : '') + '</div></div>' +
+      '<span class="switch"><input type="checkbox" id="st-privacy"><span class="slider"></span></span></div>' : '') +
       '<div class="form-row form-inline"><div><span class="form-label">' + t('自动检查更新') + '</span><div class="form-help" style="margin-top:0">' + t('启动时及之后每 12 小时检查一次，有新版时提醒你。只读取版本号，不上传任何信息。') + '</div></div>' +
       '<span class="switch"><input type="checkbox" id="st-update"><span class="slider"></span></span></div>' +
       '<div class="form-error" id="st-err"></div>' +
@@ -1539,6 +1541,8 @@
       };
     }
     $('#st-update', body).checked = s.updateAutoCheck !== false;
+    const privacyBox = $('#st-privacy', body);
+    if (privacyBox) privacyBox.checked = !!s.allowPrivacy;
     const seg = $('#st-quality', body);
     const drawSeg = () => $$('button', seg).forEach((b) => b.classList.toggle('on', b.dataset.q === quality));
     drawSeg();
@@ -1560,8 +1564,15 @@
           if (login !== !!s.launchAtLogin) partial.launchAtLogin = login;
           if (quality !== s.defaultQuality) partial.defaultQuality = quality;
           if (updateAutoCheck !== (s.updateAutoCheck !== false)) partial.updateAutoCheck = updateAutoCheck;
+          if (privacyBox && privacyBox.checked !== !!s.allowPrivacy) partial.allowPrivacy = privacyBox.checked;
           if (hasLang) {
             if (language !== (s.language || '')) partial.language = language;
+          }
+          // Windows 由系统服务来盖遮罩（普通窗口盖不住开始菜单）：没装或是旧版就先装，授权没通过不保存
+          if (partial.allowPrivacy && api.platform === 'win' && api.lockControl) {
+            const st = await safe(api.lockControl('privacy-status'));
+            if (st === FAIL) return false;
+            if (st !== 'running' && await safe(api.lockControl('install')) === FAIL) return false;
           }
           if (Object.keys(partial).length && await safe(api.setSettings(partial)) === FAIL) return false;
           toast(t('设置已保存'));

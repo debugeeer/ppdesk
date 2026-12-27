@@ -326,6 +326,23 @@
     '公网 IPv6': 'Public IPv6',
     '{name}（{id}）': '{name} ({id})',
 
+    // ---- 隐私屏 ----
+    '隐私屏': 'Privacy screen',
+    '遮住对方电脑的屏幕，并停用那边的键盘和鼠标': 'Hide the remote computer’s screen and turn off its keyboard and mouse',
+    '隐私屏未开启：请先在对方电脑的 PP远程「设置」里打开「允许隐私屏」': 'The privacy screen is off. First turn on “Allow Privacy Screen” in PPDesk Settings on the remote computer.',
+    '隐私屏未开启：对方的 Windows 版本过旧，需要 Windows 10 2004 或更高版本': 'The privacy screen is off. The remote computer needs Windows 10 version 2004 or later.',
+    '隐私屏未开启：对方电脑的系统服务没有运行，请在那边「设置」里关掉再打开「允许隐私屏」': 'The privacy screen is off. The system service isn’t running on the remote computer. Turn “Allow Privacy Screen” off and on again in Settings there.',
+    '隐私屏未开启：对方的 Mac 没有给 PP远程「辅助功能」权限': 'The privacy screen is off. PPDesk doesn’t have Accessibility permission on the remote Mac.',
+    '对方电脑已锁屏，隐私屏已关闭': 'The remote computer is locked, so the privacy screen is off.',
+    '另一个远程会话还在使用隐私屏': 'Another remote session is still using the privacy screen.',
+    '隐私屏失效，对方电脑已锁屏': 'The privacy screen stopped working, so the remote computer was locked.',
+    '隐私屏未开启：遮不住对方的屏幕，请注意旁边的人能看到': 'The privacy screen is off. The remote screen couldn’t be hidden, so people nearby can see it.',
+    '隐私屏已开启：对方屏幕已遮住，断开后会自动锁屏': 'Privacy screen on. The remote screen is hidden and will lock when you disconnect.',
+    '隐私屏已关闭：对方屏幕恢复显示': 'Privacy screen off. The remote screen is visible again.',
+    '正在关闭隐私屏…': 'Turning off the privacy screen…',
+    '正在开启隐私屏…': 'Turning on the privacy screen…',
+    '对方没有回应，隐私屏状态未改变': 'The remote computer didn’t respond. The privacy screen wasn’t changed.',
+
     // ---- 启动 ----
     '窗口缺少 ppdesk 接口。': 'The window is missing the ppdesk interface.'
   });

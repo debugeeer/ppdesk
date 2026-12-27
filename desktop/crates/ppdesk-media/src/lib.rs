@@ -65,6 +65,17 @@ pub enum FrameData {
     PixelBuffer(mac::PixelBuffer),
 }
 
+static EXCLUDED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(vec![]);
+
+/// 抓屏时排除的窗口（mac 隐私屏的遮罩）；之后新开的抓屏才生效。Windows 由窗口属性排除，不用这个
+pub fn set_excluded_windows(ids: Vec<u32>) {
+    *EXCLUDED.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+}
+
+pub fn excluded_windows() -> Vec<u32> {
+    EXCLUDED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// 抓屏回调：在抓屏线程里调用，必须很快返回
 pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
 

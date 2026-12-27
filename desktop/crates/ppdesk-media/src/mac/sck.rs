@@ -94,7 +94,21 @@ impl Drop for SckStream {
 }
 
 pub fn start(display: &DisplayInfo, params: CaptureParams, sink: FrameSink) -> Result<Box<dyn CaptureStream>, String> {
-    let content = SCShareableContent::get().map_err(|e| format!("获取可抓取内容失败（多半是没有屏幕录制权限）：{e:?}"))?;
+    let ids = crate::excluded_windows();
+    let mut tries = 0;
+    let (content, excluded) = loop {
+        let content = SCShareableContent::get().map_err(|e| format!("获取可抓取内容失败（多半是没有屏幕录制权限）：{e:?}"))?;
+        let found: Vec<_> = content.windows().into_iter().filter(|w| ids.contains(&w.window_id())).collect();
+        if found.len() == ids.len() {
+            break (content, found);
+        }
+        // 刚建的窗口要稍等才出现在列表里
+        tries += 1;
+        if tries > 20 {
+            return Err("抓屏排除不了隐私屏遮罩".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let target = content
         .displays()
         .into_iter()
@@ -103,7 +117,7 @@ pub fn start(display: &DisplayInfo, params: CaptureParams, sink: FrameSink) -> R
     let (w, h) = scaled_size(display.width, display.height, params.max_width);
     let filter = SCContentFilter::create()
         .with_display(&target)
-        .with_excluding_windows(&[])
+        .with_excluding_windows(&excluded.iter().collect::<Vec<_>>())
         .build()
         .map_err(|e| format!("创建抓屏过滤器失败：{e:?}"))?;
     let mut cfg = SCStreamConfiguration::new()

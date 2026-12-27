@@ -399,6 +399,7 @@ impl ppdesk_core::Ui for TauriUi {
             Effect::HostStop { conn_id } => {
                 log::info!("[host] 停止会话 {conn_id}");
                 self.app.state::<crate::host::HostManager>().stop(&conn_id);
+                crate::privacy::PrivacyMgr::ended(&self.app, &conn_id);
             }
             Effect::Overlay(list) => self.app.state::<crate::overlay::OverlayMgr>().sessions(&self.app, list),
             Effect::NativeOffer { label, conn_id, sdp, ice_servers } => {

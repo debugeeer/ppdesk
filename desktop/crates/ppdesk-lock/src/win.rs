@@ -73,7 +73,14 @@ pub fn locked() -> bool {
 /// 主程序连接锁屏代理；没装服务 / 没锁屏时管道不存在，立刻返回错误
 pub fn connect(hello: Hello) -> Result<File, String> {
     let session = current_session().ok_or("取不到会话编号")?;
-    let name = wide(&pipe_name(session));
+    let f = connect_pipe(&pipe_name(session))?;
+    (&f).write_all(&hello.encode()).map_err(|e| e.to_string())?;
+    Ok(f)
+}
+
+/// 连接 SYSTEM 建的管道
+pub fn connect_pipe(name: &str) -> Result<File, String> {
+    let name = wide(name);
     // SAFETY: name 以 NUL 结尾；句柄交给 File 管理。只给对端「识别」级别，不让它冒用本用户身份
     let f = unsafe {
         let h = CreateFileW(
@@ -93,7 +100,6 @@ pub fn connect(hello: Hello) -> Result<File, String> {
     if !owned_by_system(&f) {
         return Err("管道所有者不是 SYSTEM，拒绝使用".into());
     }
-    (&f).write_all(&hello.encode()).map_err(|e| e.to_string())?;
     Ok(f)
 }
 
@@ -122,7 +128,11 @@ fn owned_by_system(f: &File) -> bool {
 
 /// 代理一侧：等一个连接。`first` 要求自己是第一个建这个名字的（名字被占时失败）
 pub fn accept(session: u32, user_sid: &str, first: bool) -> Result<File, String> {
-    let name = wide(&pipe_name(session));
+    accept_pipe(&pipe_name(session), user_sid, first)
+}
+
+pub fn accept_pipe(name: &str, user_sid: &str, first: bool) -> Result<File, String> {
+    let name = wide(name);
     let sddl = wide(&format!("O:SYG:SYD:P(A;;GA;;;SY)(A;;0x{CLIENT_ACCESS:x};;;{user_sid})"));
     let mut sd = null_mut();
     // SAFETY: 描述符在建管道期间有效，之后释放；句柄交给 File 管理

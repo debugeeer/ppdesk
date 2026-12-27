@@ -1,0 +1,42 @@
+name: macOS 隐私屏整机测试
+
+# 在一次性的 Mac 虚拟机上真的盖遮罩、抓屏对比、锁屏
+on:
+  push:
+    branches: [feat/privacy-screen]
+    paths: ['desktop/crates/**', '.github/workflows/privacy-mac.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: privacy-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          shared-key: privacy-${{ matrix.os }}
+      - run: cargo build -p ppdesk-privacy --example privacy_mac
+      - run: mkdir -p shots && target/debug/examples/privacy_mac shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: privacy-${{ matrix.os }}
+          path: desktop/shots/
+          if-no-files-found: warn

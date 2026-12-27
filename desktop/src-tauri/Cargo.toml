@@ -15,6 +15,7 @@ ppdesk-sshd = { path = "../crates/ppdesk-sshd" }
 ppdesk-host.workspace = true
 ppdesk-input.workspace = true
 ppdesk-lock.workspace = true
+ppdesk-privacy.workspace = true
 ppdesk-media.workspace = true
 ppdesk-viewer.workspace = true
 ppdesk-rtc.workspace = true

@@ -1,6 +1,6 @@
 //! Windows 遮罩和本地键鼠拦截。全部在一个独立线程里：窗口、钩子、定时检查共用它的消息循环。
 
-use crate::{Event, Fail, Held, OnEvent, OnMain, Texts};
+use crate::{Event, Fail, Held, OnEvent, Texts};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,7 +13,9 @@ use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDes
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TICK_MS: u32 = 200;
@@ -40,12 +42,8 @@ thread_local! {
     static DISPLAY_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// 整机测试用：不从抓屏里排除，抓到的就是显示器上实际看到的（正式版没有）
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub static CAPTURE_COVER_FOR_TEST: AtomicBool = AtomicBool::new(false);
-
-pub struct Shield {
+/// 遮罩本体，跑在系统服务启动的进程里（见 service.rs）
+pub struct Cover {
     thread_id: u32,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -89,8 +87,8 @@ pub fn request_lock() {
     }
 }
 
-impl Shield {
-    pub fn start(texts: Texts, _on_main: OnMain, on_event: OnEvent) -> Result<Shield, Fail> {
+impl Cover {
+    pub fn start(texts: Texts, on_event: OnEvent) -> Result<Cover, Fail> {
         if !supported() {
             return Err(Fail::Unsupported);
         }
@@ -100,7 +98,7 @@ impl Shield {
             .spawn(move || run(texts, on_event, tx))
             .map_err(|e| Fail::Other(e.to_string()))?;
         match rx.recv() {
-            Ok(Ok(thread_id)) => Ok(Shield { thread_id, thread: Some(thread) }),
+            Ok(Ok(thread_id)) => Ok(Cover { thread_id, thread: Some(thread) }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -108,14 +106,9 @@ impl Shield {
             Err(_) => Err(Fail::Other("遮罩线程异常退出".into())),
         }
     }
-
-    /// Windows 由窗口自己的属性排除抓屏，不需要编号
-    pub fn window_ids(&self) -> Vec<u32> {
-        vec![]
-    }
 }
 
-impl Drop for Shield {
+impl Drop for Cover {
     fn drop(&mut self) {
         // SAFETY: 向自己建的线程发退出消息；线程已退出时返回失败，无副作用
         unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
@@ -169,8 +162,9 @@ fn create(r: &RECT) -> Result<HWND, Fail> {
             DestroyWindow(h);
             return Err(e);
         }
+        // 整机测试用：不从抓屏里排除，抓到的就是显示器上实际看到的（正式版没有）
         #[cfg(debug_assertions)]
-        if CAPTURE_COVER_FOR_TEST.load(Ordering::Relaxed) {
+        if TEXTS.with_borrow(|t| t.as_ref().is_some_and(|t| t.title.starts_with(crate::TEST_VISIBLE))) {
             SetWindowDisplayAffinity(h, WDA_NONE);
         }
         Ok(h)

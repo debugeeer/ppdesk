@@ -6,6 +6,7 @@ use ppdesk_host::{HostConfig, HostEnv, HostSession};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tauri::Manager;
 
 struct Env {
     core: Core,
@@ -61,6 +62,14 @@ impl HostEnv for Env {
             serde_json::json!({"connId": conn_id, "peerId": peer_id, "name": name, "fingerprint": fingerprint}),
         );
         Ok(())
+    }
+
+    fn privacy_caps(&self) -> Option<Value> {
+        Some(self.app.state::<crate::privacy::PrivacyMgr>().caps(&self.core))
+    }
+
+    fn privacy_request(&self, conn_id: &str, on: bool) {
+        crate::privacy::PrivacyMgr::request(&self.app, conn_id, on);
     }
 
     fn download_dir(&self) -> std::path::PathBuf {
@@ -121,6 +130,23 @@ impl HostManager {
     pub fn signal(&self, conn_id: &str, data: Value) {
         if let Some(s) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(conn_id) {
             s.signal(data);
+        }
+    }
+
+    pub fn has(&self, conn_id: &str) -> bool {
+        self.sessions.lock().unwrap_or_else(|p| p.into_inner()).contains_key(conn_id)
+    }
+
+    /// 隐私屏状态发给全部会话（共用一层遮罩）
+    pub fn privacy_all(&self, state: Value, recapture: bool) {
+        for s in self.sessions.lock().unwrap_or_else(|p| p.into_inner()).values() {
+            s.privacy(state.clone(), recapture);
+        }
+    }
+
+    pub fn privacy_one(&self, conn_id: &str, state: Value) {
+        if let Some(s) = self.sessions.lock().unwrap_or_else(|p| p.into_inner()).get(conn_id) {
+            s.privacy(state, false);
         }
     }
 

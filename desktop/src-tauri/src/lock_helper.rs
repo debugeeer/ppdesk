@@ -3,6 +3,7 @@
 //! - `--lock-install` / `--lock-uninstall`：由设置页经 UAC 以管理员身份启动一次。把本程序复制到
 //!   `%ProgramFiles%\PPDesk Lock`（普通用户改不了；主程序装在用户目录里，不能直接让 SYSTEM 去运行），再注册服务。
 //! - `--lock-service`：服务。每 300ms 看一次各会话，锁屏的会话里启动代理，解锁就结束它。
+//! - `--privacy-agent`：隐私屏的遮罩进程（SYSTEM + UIAccess，用户会话的普通桌面），主程序请求时启动，见 ppdesk-privacy。
 //! - `--lock-agent`：代理，以 SYSTEM 身份跑在锁屏会话里，跟随当前输入桌面抓屏、注入。
 
 use ppdesk_core::i18n::pick;
@@ -16,7 +17,9 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
 use windows_sys::Win32::Security::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::JobObjects::*;
@@ -45,6 +48,7 @@ pub fn dispatch(args: &[OsString]) -> Option<i32> {
         "--lock-uninstall" => uninstall(),
         "--lock-service" => service_main(),
         "--lock-agent" => agent_main(args.get(2)?.to_str()?.parse().ok()?),
+        "--privacy-agent" => privacy_agent(args.get(2)?.to_str()?.parse().ok()?),
         _ => return None,
     };
     Some(match r {
@@ -65,6 +69,15 @@ pub fn status() -> &'static str {
         Some(_) if reg_dword(KEY, "Proto") != Some(PROTO) => "outdated",
         Some(SERVICE_RUNNING) => "running",
         Some(_) => "stopped",
+    }
+}
+
+/// 服务能不能盖隐私屏（0.2.15 装的服务还不会，要更新）
+pub fn privacy_status() -> &'static str {
+    if status() == "running" && reg_dword(KEY, "Privacy") == Some(ppdesk_privacy::SERVICE_PROTO) {
+        "running"
+    } else {
+        "missing"
     }
 }
 
@@ -308,6 +321,7 @@ fn install() -> Result<(), String> {
     if !wait_state(&s, SERVICE_RUNNING) {
         return Err("锁屏服务没有正常运行".into());
     }
+    reg_set_dword(KEY, "Privacy", ppdesk_privacy::SERVICE_PROTO)?;
     reg_set_dword(KEY, "Proto", PROTO)
 }
 
@@ -421,8 +435,12 @@ fn service_loop() -> Result<(), String> {
         (job, Handle(sas))
     };
     let mut agents: HashMap<u32, (Handle, Instant)> = HashMap::new();
+    // 会话 → (请求事件, 遮罩进程)
+    let mut covers: HashMap<u32, (Handle, Option<Handle>)> = HashMap::new();
     while !STOP.load(Ordering::SeqCst) {
-        let locked: Vec<u32> = active_sessions().into_iter().filter(|s| ppdesk_lock::session_locked(*s)).collect();
+        let active = active_sessions();
+        serve_covers(&active, &mut covers, &job);
+        let locked: Vec<u32> = active.into_iter().filter(|s| ppdesk_lock::session_locked(*s)).collect();
         agents.retain(|s, (p, started)| {
             // SAFETY: 进程句柄有效
             let alive = unsafe { WaitForSingleObject(p.0, 0) } == WAIT_TIMEOUT;
@@ -436,7 +454,7 @@ fn service_loop() -> Result<(), String> {
         });
         for s in locked {
             if let std::collections::hash_map::Entry::Vacant(v) = agents.entry(s) {
-                match spawn_agent(s, &job) {
+                match spawn_agent(s, "--lock-agent", &job) {
                     Ok(p) => {
                         v.insert((p, Instant::now()));
                     }
@@ -469,8 +487,54 @@ fn active_sessions() -> Vec<u32> {
     }
 }
 
-/// 复制自己的 SYSTEM 令牌、改到目标会话，在那个会话的 Winlogon 桌面上启动代理
-fn spawn_agent(session: u32, job: &Handle) -> Result<Handle, String> {
+/// 主程序请求隐私屏时启动遮罩进程；请求事件只有该会话的登录用户能置位
+fn serve_covers(active: &[u32], covers: &mut HashMap<u32, (Handle, Option<Handle>)>, job: &Handle) {
+    covers.retain(|s, _| active.contains(s));
+    for s in active {
+        if !covers.contains_key(s) {
+            // 还在登录界面、没有用户的会话取不到 SID，下一轮再试
+            let Some(ev) = session_user_sid(*s).ok().and_then(|sid| request_event(*s, &sid)) else { continue };
+            covers.insert(*s, (ev, None));
+        }
+        let Some((ev, agent)) = covers.get_mut(s) else { continue };
+        // SAFETY: 句柄有效
+        if unsafe { WaitForSingleObject(ev.0, 0) } != WAIT_OBJECT_0 {
+            continue;
+        }
+        // SAFETY: 同上。每个会话同时只有一个遮罩进程
+        if agent.as_ref().is_some_and(|p| unsafe { WaitForSingleObject(p.0, 0) } == WAIT_TIMEOUT) {
+            continue;
+        }
+        match spawn_agent(*s, "--privacy-agent", job) {
+            Ok(p) => *agent = Some(p),
+            Err(e) => {
+                let _ = reg_set_str(KEY, "LastError", &e);
+            }
+        }
+    }
+}
+
+fn request_event(session: u32, sid: &str) -> Option<Handle> {
+    // 用户只有置位（EVENT_MODIFY_STATE）的权限
+    let sddl = wide(&format!("O:SYG:SYD:P(A;;GA;;;SY)(A;;0x{EVENT_MODIFY_STATE:x};;;{sid})"));
+    let mut sd = null_mut();
+    // SAFETY: 描述符在建事件期间有效，之后释放
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), SDDL_REVISION_1, &mut sd, null_mut()) == 0 {
+            return None;
+        }
+        let sa =
+            SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+        let h = CreateEventW(&sa, 0, 0, wide(&ppdesk_privacy::request_name(session)).as_ptr());
+        LocalFree(sd);
+        (!h.is_null()).then_some(Handle(h))
+    }
+}
+
+/// 复制自己的 SYSTEM 令牌、改到目标会话，在那个会话里启动代理：
+/// 锁屏代理在 Winlogon 桌面，遮罩进程在普通桌面、带 UIAccess（窗口层级才能高过开始菜单）
+fn spawn_agent(session: u32, arg: &str, job: &Handle) -> Result<Handle, String> {
+    let cover = arg == "--privacy-agent";
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let err = |what: &str| format!("{what}失败：{}", Error::last_os_error());
     // SAFETY: 标准令牌 / 进程调用，返回值都检查，句柄都由 Handle 关闭
@@ -488,9 +552,12 @@ fn spawn_agent(session: u32, job: &Handle) -> Result<Handle, String> {
         if SetTokenInformation(d.0, TokenSessionId, &session as *const u32 as *const c_void, 4) == 0 {
             return Err(err("设置令牌会话"));
         }
+        if cover && SetTokenInformation(d.0, TokenUIAccess, &1u32 as *const u32 as *const c_void, 4) == 0 {
+            return Err(err("设置 UIAccess"));
+        }
         let app = wide(&exe.to_string_lossy());
-        let mut cmd = wide(&format!("\"{}\" --lock-agent {session}", exe.display()));
-        let mut desktop = wide(r"winsta0\Winlogon");
+        let mut cmd = wide(&format!("\"{}\" {arg} {session}", exe.display()));
+        let mut desktop = wide(if cover { r"winsta0\default" } else { r"winsta0\Winlogon" });
         let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: desktop.as_mut_ptr(), ..Default::default() };
         let mut pi = PROCESS_INFORMATION::default();
         // 先挂起，放进作业后再运行
@@ -537,6 +604,10 @@ fn send_sas() {
 }
 
 // ------------------------------------------------------------------ 锁屏代理（SYSTEM，锁屏会话）
+
+fn privacy_agent(session: u32) -> Result<(), String> {
+    ppdesk_privacy::agent(session, &session_user_sid(session)?)
+}
 
 fn agent_main(session: u32) -> Result<(), String> {
     if ppdesk_lock::current_session() != Some(session) {

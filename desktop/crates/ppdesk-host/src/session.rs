@@ -294,6 +294,7 @@ pub(crate) async fn run(cfg: HostConfig, env: Arc<dyn HostEnv>, mut rx: mpsc::Un
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 Some(Cmd::Signal(v)) => s.on_signal(v).await,
+                Some(Cmd::Privacy(v, recapture)) => s.on_privacy(v, recapture).await,
                 Some(Cmd::Stop) | None => s.closing = true,
             },
             Some(ev) = pc_rx.recv() => s.on_pc_event(ev).await,
@@ -1174,6 +1175,18 @@ impl Session {
         )
     }
 
+    /// 隐私屏状态变了：需要时先按新的遮罩窗口重开抓屏，再告诉控制端
+    async fn on_privacy(&mut self, state: Value, recapture: bool) {
+        if recapture && !self.current.fake {
+            let (cur, params) = (self.current.clone(), self.capture_params);
+            if let Err(e) = self.video.capture(&cur, params) {
+                log::warn!("[host] 隐私屏变化后重开抓屏失败 {e}");
+                return self.close("capture-failed");
+            }
+        }
+        self.send_ctrl(&state).await;
+    }
+
     async fn send_displays(&mut self) {
         let msg = json!({"t": "displays", "list": self.public_displays(), "current": self.current.id});
         self.send_ctrl(&msg).await;
@@ -1462,6 +1475,9 @@ impl Session {
         self.send_ctrl(&json!({"t": "cur-caps", "inFrame": in_frame})).await;
         // 剪贴板图片 / 文件能力：旧版控制端不认识，忽略；它报了 clip-caps 我们才会发图片 / 文件
         self.send_ctrl(&json!({"t": "clip-caps", "img": true, "files": true})).await;
+        if let Some(v) = self.env.privacy_caps() {
+            self.send_ctrl(&v).await;
+        }
         if let Some(v) = self.nat.clone() {
             self.send_ctrl(&json!({"t": "nat", "nat": v})).await;
         }
@@ -1774,6 +1790,11 @@ impl Session {
                 if let Some(line) = msg.get("line").and_then(|l| l.as_str()) {
                     let line: String = line.chars().filter(|c| !c.is_control()).take(400).collect();
                     log::info!("[host] 控制端视频 {line}");
+                }
+            }
+            "privacy" => {
+                if let Some(on) = msg.get("on").and_then(|v| v.as_bool()) {
+                    self.env.privacy_request(&self.cfg.conn_id, on);
                 }
             }
             "res-get" => self.spawn_res_list(),

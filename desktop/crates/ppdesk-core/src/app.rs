@@ -135,6 +135,7 @@ impl AppCore {
             "hasFixedPassword": self.sm.store.has_fixed_password(),
             "refreshAfterSession": d.refresh_after_session,
             "requireConfirm": d.require_confirm,
+            "allowPrivacy": d.allow_privacy,
             "launchAtLogin": d.launch_at_login,
             "defaultQuality": d.default_quality,
             "updateAutoCheck": d.update_auto_check,
@@ -206,6 +207,18 @@ impl AppCore {
         }
         if let Some(v) = p.get("requireConfirm") {
             patch.require_confirm = v.as_bool().ok_or_else(bad)?;
+        }
+        if let Some(v) = p.get("allowPrivacy") {
+            let on = v.as_bool().ok_or_else(bad)?;
+            // 控制端也能操作设置页：远程期间不让打开，只能由坐在电脑前的人决定
+            if on && !patch.allow_privacy && self.sm.host_count(&[crate::session::HState::Active, crate::session::HState::Confirming]) > 0 {
+                return Err(pick(
+                    "请结束远程控制后，在本机打开「允许隐私屏」",
+                    "End the remote control first, then allow the privacy screen on this computer",
+                )
+                .into());
+            }
+            patch.allow_privacy = on;
         }
         if let Some(v) = p.get("serverUrl") {
             let s = v.as_str().filter(|s| js_len(s) <= 512).ok_or_else(bad)?;

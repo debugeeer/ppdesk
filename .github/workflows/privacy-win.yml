@@ -36,12 +36,18 @@ jobs:
           workspaces: desktop
           shared-key: privacy-${{ matrix.os }}
       - run: cargo test -p ppdesk-privacy
-      - run: cargo build -p ppdesk-privacy --example privacy
+      - run: cargo build -p ppdesk -p ppdesk-privacy --bins --example privacy --features ppdesk/dev-flags
       - name: 盖遮罩 → 抓屏对比 → 锁屏
         run: |
           New-Item -ItemType Directory -Force shots | Out-Null
+          function Helper($a) { $p = Start-Process target\debug\ppdesk.exe $a -Wait -PassThru; "$a → $($p.ExitCode)"; if ($p.ExitCode) { (Get-ItemProperty HKLM:\SOFTWARE\prompt2app\PPDeskLock -ErrorAction SilentlyContinue).LastError; throw "$a 失败" } }
+          Helper '--lock-install'
+          Start-Sleep 1
           & target\debug\examples\privacy.exe shots
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          "LastError：$((Get-ItemProperty HKLM:\SOFTWARE\prompt2app\PPDeskLock -ErrorAction SilentlyContinue).LastError)"
+          Helper '--lock-uninstall'
+          exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:

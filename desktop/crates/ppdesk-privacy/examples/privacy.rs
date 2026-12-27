@@ -1,4 +1,5 @@
-//! 隐私屏整机测试（只在一次性的测试机上跑：会遮屏、最后锁屏）：`privacy <输出目录>`
+//! 隐私屏整机测试（只在一次性的测试机上跑：会遮屏、最后锁屏）：先装好系统服务，再 `privacy <输出目录>`。
+//! `privacy --hold`：开着隐私屏不动，供测试强制结束。
 
 #[cfg(not(windows))]
 fn main() {
@@ -10,15 +11,35 @@ fn main() {
     use ppdesk_input::RawInjector;
     use ppdesk_lock::Op;
     use ppdesk_media::{CaptureParams, Frame, FrameData, FrameSink};
-    use ppdesk_privacy::{Shield, Texts, CAPTURE_COVER_FOR_TEST};
-    use std::sync::atomic::Ordering;
+    use ppdesk_privacy::{screen_locked, Shield, Texts, TEST_VISIBLE};
+    use std::io::{BufRead, BufReader};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::Magnification::{MagInitialize, MagSetFullscreenColorEffect, MagUninitialize, MAGCOLOREFFECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-    let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("输出目录"));
-    let sleep = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let start = |prefix: &str| {
+        let t = Instant::now();
+        let s = Shield::start(
+            Texts {
+                title: format!("{prefix}PPDesk 正在远程使用，屏幕已隐藏"),
+                detail: "键盘和鼠标已停用。按 Ctrl+Alt+Del 可结束远程并锁屏".into(),
+            },
+            Arc::new(|f| f()),
+            Arc::new(|e| println!("事件 {e:?}")),
+        )
+        .expect("开隐私屏");
+        println!("开启用时 {} ms", t.elapsed().as_millis());
+        s
+    };
+    let sleep = |ms| std::thread::sleep(Duration::from_millis(ms));
+    let arg = std::env::args().nth(1).expect("输出目录");
+    if arg == "--hold" {
+        let _s = start("");
+        sleep(60_000);
+        return;
+    }
+    let dir = std::path::PathBuf::from(arg);
     let d = ppdesk_media::list_displays(false).into_iter().next().expect("没有显示器");
     let last: Arc<Mutex<Option<Frame>>> = Arc::default();
     let l = last.clone();
@@ -36,70 +57,57 @@ fn main() {
         println!("{name}: 非黑像素 {:.1}%，路径 {}", lit * 100.0, cap.path());
         lit
     };
-    let start = || {
-        Shield::start(
-            Texts { title: "PPDesk 正在远程使用，屏幕已隐藏".into(), detail: "键盘和鼠标已停用。按 Ctrl+Alt+Del 可结束远程并锁屏".into() },
-            Arc::new(|f| f()),
-            Arc::new(|e| println!("事件 {e:?}")),
-        )
-        .expect("开隐私屏")
-    };
     let mut inj = RawInjector::default();
-    let mut start_menu = || {
-        inj.inject(Op::Key { vk: 0x5B, ext: true, down: true });
-        inj.inject(Op::Key { vk: 0x5B, ext: true, down: false });
-        std::thread::sleep(std::time::Duration::from_millis(2500));
-    };
     sleep(2500);
     let before = shot("1-before");
 
-    let s = start();
+    let s = start("");
     sleep(1500);
     let remote = shot("2-remote-view");
-    let mut m = RawInjector::default();
-    m.inject(Op::Move { x: 200, y: 200 });
+    inj.inject(Op::Move { x: 200, y: 200 });
     sleep(200);
     let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: p 有效
     unsafe { GetCursorPos(&mut p) };
     println!("注入移动后指针 {},{}", p.x, p.y);
     drop(s);
+    let quiet_off = !screen_locked();
+    sleep(1000);
 
-    CAPTURE_COVER_FOR_TEST.store(true, Ordering::Relaxed);
-    let s = start();
+    let s = start(TEST_VISIBLE);
     sleep(1500);
     let physical = shot("3-physical-view");
+    let mut start_menu = || {
+        inj.inject(Op::Key { vk: 0x5B, ext: true, down: true });
+        inj.inject(Op::Key { vk: 0x5B, ext: true, down: false });
+        sleep(2500);
+    };
     start_menu();
     let menu = shot("4-physical-start-menu");
     start_menu();
     drop(s);
-    CAPTURE_COVER_FOR_TEST.store(false, Ordering::Relaxed);
-    sleep(1500);
-
-    // 备用办法：全屏颜色变换乘 0。抓屏会不会跟着变黑
-    unsafe {
-        let ok = MagInitialize();
-        let mut e: MAGCOLOREFFECT = std::mem::zeroed();
-        e.transform[24] = 1.0;
-        let set = MagSetFullscreenColorEffect(&e);
-        println!("放大镜颜色变换 init={ok} set={set}");
-        m.inject(Op::Move { x: 400, y: 400 });
-        start_menu();
-        shot("5-mag-remote-view");
-        start_menu();
-        MagUninitialize();
-    }
     sleep(1000);
 
-    let s = start();
-    sleep(500);
-    let locked = ppdesk_privacy::lock_screen();
-    println!("锁屏 {locked}");
-    sleep(800);
-    drop(s);
+    // 主程序被强制结束：应先锁屏再撤遮罩
+    let mut child =
+        std::process::Command::new(std::env::current_exe().unwrap()).arg("--hold").stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    println!("子进程：{}", line.trim());
+    sleep(1000);
+    child.kill().unwrap();
+    let t = Instant::now();
+    while !screen_locked() && t.elapsed().as_secs() < 10 {
+        sleep(50);
+    }
+    let locked = screen_locked();
+    println!("强制结束后锁屏 {locked}，{} ms", t.elapsed().as_millis());
 
     assert!(before > 0.2 && (before - remote).abs() < 0.1, "远程画面应不受遮罩影响");
-    assert!(physical < 0.1, "显示器上应只剩遮罩");
     assert!((p.x - 200).abs() <= 1 && (p.y - 200).abs() <= 1, "注入的鼠标应放行");
-    assert!(locked, "应能锁屏");
-    println!("开始菜单露出：{}", menu > physical + 0.02);
+    assert!(quiet_off, "正常关闭不应锁屏");
+    assert!(physical < 0.1, "显示器上应只剩遮罩");
+    assert!(menu < physical + 0.02, "开始菜单露出来了");
+    assert!(line.contains("开启用时") && locked, "主程序被结束后应锁屏");
+    println!("全部通过");
 }

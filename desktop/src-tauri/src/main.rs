@@ -17,6 +17,7 @@ mod native;
 mod overlay;
 mod overlay_logic;
 mod platform;
+mod privacy;
 mod ssh_pair;
 mod ui;
 mod update;
@@ -118,6 +119,7 @@ fn main() {
         .manage(host::HostManager::default())
         .manage(native::NativeManager::default())
         .manage(overlay::OverlayMgr::default())
+        .manage(privacy::PrivacyMgr::default())
         .manage(update::UpdateMgr::default())
         .invoke_handler(commands::handler())
         .on_page_load(ui::on_page_load)
@@ -195,6 +197,9 @@ pub fn quit_app(handle: &tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         core.shutdown();
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // 开着隐私屏时先锁屏再退出，不露出桌面
+        let h2 = h.clone();
+        let _ = tokio::task::spawn_blocking(move || privacy::PrivacyMgr::finish(&h2)).await;
         // 被控时改过的分辨率全部恢复再退出
         let dir = core.user_data().clone();
         let _ = tokio::task::spawn_blocking(move || ppdesk_host::resolution::restore_all(&dir, "程序退出")).await;

@@ -826,6 +826,8 @@
         case 'displays': onDisplays(msg); break;
         case 'clip': onRemoteClip(msg.text); break;
         case 'clip-caps': st.peerClip = true; break;
+        case 'privacy-caps': onPrivacyCaps(msg); break;
+        case 'privacy-state': onPrivacyState(msg); break;
         case 'toast': if (msg.msg) toast(peerText(msg.code, msg.args, String(msg.msg)), 4000); break;
         case 'abr': if (typeof msg.bitrate === 'number' && typeof msg.ceiling === 'number') onAbr(msg); break;
         // Rust 被控端每 10 秒发一次：抓屏路径（DXGI / GDI…）与抓屏、编码帧率，写进下一行 [视频] 日志方便排查帧率低
@@ -2030,6 +2032,9 @@
       case 'file':
         $('file-input').click();
         break;
+      case 'privacy':
+        togglePrivacy();
+        break;
       case 'ssh':
         sshPair();
         break;
@@ -2054,6 +2059,58 @@
   document.addEventListener('mousedown', function (e) {
     if (!e.target.closest || !e.target.closest('.tb-item')) closeMenus();
   });
+
+  /* ---------- 隐私屏：遮住对方电脑的屏幕、停用那边的键鼠；断开后对方自动锁屏 ---------- */
+  var privacy = { support: false, allowed: false, on: false, busy: false };
+
+  function renderPrivacy() {
+    var b = $('btn-privacy');
+    b.classList.toggle('on', privacy.on);
+    b.setAttribute('aria-pressed', privacy.on ? 'true' : 'false');
+  }
+
+  function onPrivacyCaps(m) {
+    privacy = { support: m.support === true, allowed: m.allowed === true, on: m.on === true, busy: false };
+    $('btn-privacy').hidden = false; // 旧版被控端不发这条，菜单里就没有这一项
+    renderPrivacy();
+  }
+
+  function privacyWhy(reason) {
+    switch (reason) {
+      case 'not-allowed': return t('隐私屏未开启：请先在对方电脑的 PP远程「设置」里打开「允许隐私屏」');
+      case 'unsupported': return t('隐私屏未开启：对方的 Windows 版本过旧，需要 Windows 10 2004 或更高版本');
+      case 'service': return t('隐私屏未开启：对方电脑的系统服务没有运行，请在那边「设置」里关掉再打开「允许隐私屏」');
+      case 'accessibility': return t('隐私屏未开启：对方的 Mac 没有给 PP远程「辅助功能」权限');
+      case 'locked': return t('对方电脑已锁屏，隐私屏已关闭');
+      case 'in-use': return t('另一个远程会话还在使用隐私屏');
+      case 'lost': return t('隐私屏失效，对方电脑已锁屏');
+      default: return t('隐私屏未开启：遮不住对方的屏幕，请注意旁边的人能看到');
+    }
+  }
+
+  function onPrivacyState(m) {
+    clearTimer('privacy');
+    var was = privacy.on;
+    privacy.on = m.on === true;
+    privacy.busy = false;
+    renderPrivacy();
+    if (m.reason) toast(privacyWhy(m.reason), 5000);
+    else if (privacy.on && !was) toast(t('隐私屏已开启：对方屏幕已遮住，断开后会自动锁屏'), 4000);
+    else if (!privacy.on && was) toast(t('隐私屏已关闭：对方屏幕恢复显示'), 3000);
+  }
+
+  function togglePrivacy() {
+    if (privacy.busy) return;
+    if (!privacy.on && !privacy.support) { toast(privacyWhy('unsupported'), 5000); return; }
+    // 允许与否以被控端当时的设置为准，这里不拦
+    privacy.busy = true;
+    sendCtrl({ t: 'privacy', on: !privacy.on });
+    toast(privacy.on ? t('正在关闭隐私屏…') : t('正在开启隐私屏…'), 1500);
+    setTimer('privacy', function () {
+      privacy.busy = false;
+      toast(t('对方没有回应，隐私屏状态未改变'), 4000);
+    }, 12000);
+  }
 
   /* ---------- SSH 配对：给对方电脑一把专用密钥，配对后直接用 ssh 命令登录 ---------- */
   var sshKeyInfo = null, sshWait = 0;

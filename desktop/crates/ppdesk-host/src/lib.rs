@@ -49,6 +49,14 @@ pub trait HostEnv: Send + Sync + 'static {
         let _ = m;
         Err("不支持剪贴板图片 / 文件".into())
     }
+    /// 隐私屏能力（ctrl `privacy-caps`）；None = 不支持，不告诉控制端
+    fn privacy_caps(&self) -> Option<Value> {
+        None
+    }
+    /// 控制端开 / 关隐私屏。不阻塞；结果由应用壳经 [`HostSession::privacy`] 送回
+    fn privacy_request(&self, conn_id: &str, on: bool) {
+        let _ = (conn_id, on);
+    }
     /// 接收文件的保存目录（「下载」，测试时 PPDESK_DOWNLOAD_DIR）
     fn download_dir(&self) -> PathBuf;
     /// 控制端在会话里请求 SSH 配对（name = 对方自填的名字，key = 对方公钥）。由应用弹窗问本机用户，
@@ -119,6 +127,8 @@ pub fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 
 enum Cmd {
     Signal(Value),
+    /// 隐私屏状态（发给控制端的 privacy-state）；true = 要重开抓屏（遮罩窗口变了）
+    Privacy(Value, bool),
     Stop,
 }
 
@@ -149,6 +159,11 @@ impl HostSession {
     /// SessionManager 转来的信令：answer / ice / hangup / toast
     pub fn signal(&self, data: Value) {
         let _ = self.tx.send(Cmd::Signal(data));
+    }
+
+    /// 隐私屏开了 / 关了 / 没开成
+    pub fn privacy(&self, state: Value, recapture: bool) {
+        let _ = self.tx.send(Cmd::Privacy(state, recapture));
     }
 
     /// 会话已在 SessionManager 里结束：清理（不再回调 close）

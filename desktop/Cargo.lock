@@ -3530,6 +3530,7 @@ dependencies = [
  "ppdesk-input",
  "ppdesk-lock",
  "ppdesk-media",
+ "ppdesk-privacy",
  "ppdesk-rtc",
  "ppdesk-sshd",
  "ppdesk-viewer",

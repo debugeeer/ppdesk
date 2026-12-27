@@ -73,6 +73,8 @@ pub struct Config {
     pub fixed_password: String,
     pub refresh_after_session: bool,
     pub require_confirm: bool,
+    /// 允许控制端开隐私屏（遮住本机屏幕、停用本地键鼠）；只能在本机打开（Rust 版新增）
+    pub allow_privacy: bool,
     pub server_url: String,
     pub launch_at_login: bool,
     pub default_quality: String,
@@ -161,6 +163,7 @@ impl Default for Config {
             fixed_password: String::new(),
             refresh_after_session: true,
             require_confirm: false,
+            allow_privacy: false,
             server_url: DEFAULT_SERVER.into(),
             launch_at_login: false,
             default_quality: "balanced".into(),
@@ -236,6 +239,9 @@ impl Config {
         if let Some(v) = b("requireConfirm") {
             d.require_confirm = v;
         }
+        if let Some(v) = b("allowPrivacy") {
+            d.allow_privacy = v;
+        }
         if let Some(v) = s("serverUrl") {
             let lower = v.to_ascii_lowercase();
             if (lower.starts_with("ws://") || lower.starts_with("wss://")) && !LEGACY_DEFAULT_SERVERS.contains(&v) {
@@ -283,6 +289,7 @@ impl Config {
         m.insert("updateAutoCheck".into(), json!(self.update_auto_check));
         m.insert("updateSkipVersion".into(), json!(self.update_skip_version));
         m.insert("language".into(), json!(self.language));
+        m.insert("allowPrivacy".into(), json!(self.allow_privacy));
         m.insert("devices".into(), Value::Array(self.devices.iter().map(|d| d.to_json()).collect()));
         Value::Object(m)
     }
@@ -636,6 +643,7 @@ mod tests {
         assert_eq!(s.data.verify_mode, "temp");
         assert_eq!(s.data.server_url, DEFAULT_SERVER);
         assert!(!s.data.allow_remote);
+        assert!(!s.data.allow_privacy, "隐私屏默认不允许");
         assert_eq!(s.data.temp_code.len(), 8);
         s.data.device_id = Some("123456789".into());
         s.set_fixed_password("MyPass!23");

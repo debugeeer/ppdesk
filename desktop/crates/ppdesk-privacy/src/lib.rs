@@ -1,6 +1,6 @@
 //! 隐私屏：远程期间给被控电脑的每台显示器盖一层全屏遮罩（抓屏时排除，远程画面照常），并停用本地键鼠。
 //!
-//! - Windows：遮罩窗口设 `WDA_EXCLUDEFROMCAPTURE`（Win10 2004 起），低级键鼠钩子只放行注入的事件；
+//! - Windows：开始菜单、通知的窗口层级高于普通置顶窗口，遮罩由系统服务启动的进程来盖（见 service.rs）。遮罩窗口设 `WDA_EXCLUDEFROMCAPTURE`（Win10 2004 起），低级键鼠钩子只放行注入的事件；
 //! - macOS：遮罩窗口的编号交给抓屏过滤器排除（macOS 15 起 `sharingType = none` 对 ScreenCaptureKit 不再有效），
 //!   事件监听只放行程序注入的事件。
 //!
@@ -14,9 +14,20 @@ mod mac;
 #[cfg(target_os = "macos")]
 use mac as imp;
 #[cfg(windows)]
+mod service;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
-use win as imp;
+pub use service::{agent, request_name, SERVICE_PROTO};
+#[cfg(windows)]
+mod imp {
+    pub use crate::service::Shield;
+    pub use crate::win::{request_lock, screen_locked, supported};
+}
+/// 整机测试：标题以它开头时遮罩会被抓到（只在调试版里有效）
+#[cfg(all(windows, debug_assertions))]
+#[doc(hidden)]
+pub const TEST_VISIBLE: &str = "[test-visible]";
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::*;
@@ -38,16 +49,12 @@ mod imp {
     pub fn request_lock() {}
 }
 
-/// 正在生效的隐私屏；drop 即撤掉遮罩、恢复本地键鼠
-pub use imp::Shield;
-/// 本机系统能不能用隐私屏
-pub use imp::supported;
 /// 当前会话是否已锁屏
 pub use imp::screen_locked;
-
-#[cfg(all(windows, debug_assertions))]
-#[doc(hidden)]
-pub use win::CAPTURE_COVER_FOR_TEST;
+/// 本机系统能不能用隐私屏
+pub use imp::supported;
+/// 正在生效的隐私屏；drop 即撤掉遮罩、恢复本地键鼠
+pub use imp::Shield;
 
 /// 遮罩上的文字
 #[derive(Clone, Debug)]
@@ -76,6 +83,8 @@ pub enum Event {
 pub enum Fail {
     /// 系统版本不支持
     Unsupported,
+    /// Windows 没装系统服务，或服务是旧版（在设置里重新打开「允许隐私屏」）
+    NoService,
     /// macOS 没有「辅助功能」权限，拦不住本地键鼠
     NoAccessibility,
     Other(String),
@@ -85,6 +94,7 @@ impl Fail {
     pub fn code(&self) -> &'static str {
         match self {
             Fail::Unsupported => "unsupported",
+            Fail::NoService => "service",
             Fail::NoAccessibility => "accessibility",
             Fail::Other(_) => "failed",
         }

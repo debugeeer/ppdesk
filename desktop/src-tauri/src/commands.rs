@@ -167,6 +167,9 @@ async fn app_lock_control(w: WebviewWindow, core: State<'_, Core>, action: Strin
         use ppdesk_core::session::HState;
         let core = core.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
+            if action == "privacy-status" {
+                return Ok(json!(crate::lock_helper::privacy_status()));
+            }
             if action != "status" {
                 // 要装 SYSTEM 服务，只能由坐在电脑前的人决定
                 if core.with(|a| a.sm.host_count(&[HState::Active, HState::Confirming]) > 0) {
