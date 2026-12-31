@@ -812,8 +812,21 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final w = vw * s, h = vh * s;
     final base = Rect.fromLTWH((box.width - w) / 2, (box.height - h) / 2, w, h);
     if (base != _base) {
+      // 键盘和旋转改变可视区域时，保留放大倍数及当前查看的位置。
+      final zoom = _zoomRect;
+      if (zoom != null && !_base.isEmpty && !base.isEmpty) {
+        final scale = zoom.width / _base.width;
+        final anchor = _toRemote(_base.center);
+        final size = base.size * scale;
+        _zoomRect = _clampRect(Rect.fromLTWH(
+          base.center.dx - anchor.dx * size.width,
+          base.center.dy - anchor.dy * size.height,
+          size.width, size.height,
+        ));
+      } else {
+        _zoomRect = null;
+      }
       _base = base;
-      _zoomRect = null;
     }
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final key = '${base.left},${base.top},${base.width},${base.height},$dpr';
@@ -1016,13 +1029,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _pinching = spread > pan.distance * 1.5;
       _scrolling = !_pinching;
       _moved = true;
-      if (_scrolling) {
+      if (_scrolling && _zoomRect == null) {
         if (!trackpad) cursor = _toRemote(_downPos);
         _sendMove(cursor, reliable: true);
       }
     }
     if (_pinching) {
       _zoomBy(ratio, _pinchCenter, pan);
+    } else if (_zoomRect != null) {
+      setState(() => _zoomRect = _clampRect(_view.shift(pan)));
     } else {
       _wheelByPixels(-pan.dx * 2, -pan.dy * 2);
     }
@@ -2655,6 +2670,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             final next = displays[(i + 1) % displays.length];
             _sendCtrl({'t': 'switch-display', 'id': next['id']});
           }, size: btn),
+        if (_zoomRect != null)
+          _capBtn(Icons.fit_screen_outlined, () => setState(() => _zoomRect = null), size: btn),
         _capBtn(Icons.more_horiz, _showPanel, size: btn),
       ]),
     );
