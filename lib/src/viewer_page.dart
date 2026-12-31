@@ -137,6 +137,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   final _kbCtl = TextEditingController(text: _sentinel);
   static const _sentinel = '\u200b\u200b';
   bool keyboardOn = false;
+  bool _sawIme = false;
+  Widget? _keyboardPanel;
   bool _capsuleCollapsed = false;
   final Set<String> sticky = {};
   final _codeCtl = TextEditingController();
@@ -320,7 +322,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     _framePending = false;
     _releaseAllLocal();
     ctrlOpen = inputOpen = false;
-    sticky.clear();
+    _closeKeyboard();
     for (final t in _timers.values) {
       t.cancel();
     }
@@ -343,12 +345,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     String dur = '';
     if (info.normal && wasStreaming) dur = _fmtDur(DateTime.now().difference(streamStart!));
     if (wasStreaming) _noticeEnded();
-    _kbFocus.unfocus();
     setState(() {
       phase = Phase.ended;
       endInfo = info;
       endDuration = dur;
-      keyboardOn = false;
     });
     if (fromPeer && info.normal) {
       // 对方正常结束：直接回主页，用提示条告知
@@ -825,6 +825,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           base.center.dy - anchor.dy * size.height,
           size.width, size.height,
         ));
+        if (_keyboardPanel != null) _followCursor();
       } else {
         _zoomRect = null;
       }
@@ -1142,11 +1143,20 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- 键盘
 
+  void _closeKeyboard() {
+    _kbFocus.unfocus();
+    _kbCtl.value = const TextEditingValue(text: _sentinel, selection: TextSelection.collapsed(offset: _sentinel.length));
+    keyboardOn = _sawIme = false;
+    sticky.clear();
+    _keyboardPanel = null;
+  }
+
   void _toggleKeyboard() {
     if (keyboardOn) {
       _kbFocus.unfocus();
       setState(() => keyboardOn = false);
     } else {
+      _sawIme = false;
       setState(() => keyboardOn = true);
       _kbFocus.requestFocus();
       SystemChannels.textInput.invokeMethod('TextInput.show');
@@ -1695,9 +1705,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     ));
   }
 
-  // ---------------------------------------------------------------- 电脑键盘（三 Tab 弹层：输入法 / 快捷键 / 电脑键盘）
+  // ---------------------------------------------------------------- 电脑键盘（三 Tab：输入法 / 快捷键 / 电脑键盘）
 
   void _showKeyboard() {
+    if (viewOnly) {
+      _toast(tr('仅观看中，无法操作'));
+      return;
+    }
+    _releaseAllLocal();
+    setState(() => _keyboardPanel = _buildKeyboard());
+  }
+
+  // 与远程画面上下排布，不使用会盖住画面、拦截点击的模态层。
+  Widget _buildKeyboard() {
     final mac = hostPlatform == 'mac';
     String tab = 'pc'; // ime | shortcut | pc
     int kbPage = 0; // 电脑键盘：0 主键区，1 功能键区
@@ -1707,13 +1727,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
     void persistSc() => Prefs.set(mac ? 'shortcuts_mac' : 'shortcuts_win', encodeShortcuts(scList));
 
-    var sawImeKb = false;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.black,
-      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-      builder: (sheetCtx) => StatefulBuilder(
+    return StatefulBuilder(
         builder: (sheetCtx, setSheet) {
           void sync() {
             if (sheetCtx.mounted) setSheet(() {});
@@ -1776,7 +1790,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                     right: 14,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => Navigator.of(sheetCtx).pop(),
+                      onTap: () => setState(_closeKeyboard),
                       child: Container(
                         width: 32,
                         height: 32,
@@ -2134,40 +2148,18 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             ]);
           }
 
-          final inset = MediaQuery.viewInsetsOf(sheetCtx).bottom;
-          final safeBottom = MediaQuery.paddingOf(sheetCtx).bottom;
-          if (tab == 'ime' && inset > 0) sawImeKb = true;
-          if (tab == 'ime' && sawImeKb && inset == 0) {
-            // 系统输入法被用户收起（下滑/收起键）→ 连同面板一起关闭
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (sheetCtx.mounted) Navigator.of(sheetCtx).maybePop();
-            });
-          }
-          return Padding(
-            padding: EdgeInsets.only(bottom: inset > 0 ? inset : safeBottom),
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              tabsRow(),
-              // 输入法页：面板只留顶栏，下面直接是系统输入法（与 UU 一致）
-              if (tab != 'ime')
-                Flexible(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
-                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                      if (tab == 'pc') pcKeyboard(),
-                      if (tab == 'shortcut') shortcutsPage(),
-                    ]),
-                  ),
+          return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            tabsRow(),
+            if (tab != 'ime')
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+                  child: tab == 'pc' ? pcKeyboard() : shortcutsPage(),
                 ),
-            ]),
-          );
+              ),
+          ]);
         },
-      ),
-    ).whenComplete(() {
-      // 关闭弹层时收起系统输入法，清掉还按着的修饰键
-      if (!mounted) return;
-      if (sticky.isNotEmpty) setState(() => sticky.clear());
-      if (keyboardOn) _toggleKeyboard();
-    });
+    );
   }
 
   void _pcKeyTap(String label, bool comboMode, VoidCallback sync) {
@@ -2323,7 +2315,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _requestClose();
+        if (didPop) return;
+        if (_keyboardPanel != null) {
+          setState(_closeKeyboard);
+        } else {
+          _requestClose();
+        }
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: dark ? SystemUiOverlayStyle.light : overlayStyleOf(context),
@@ -2331,7 +2328,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           backgroundColor: dark ? Colors.black : p.bg,
           resizeToAvoidBottomInset: true,
           body: switch (phase) {
-            Phase.streaming => SafeArea(child: ClipRect(child: _streamView())),
+            Phase.streaming => _streamBody(),
             Phase.ended => _endedView(),
             Phase.auth => _authView(),
             _ => _waitView(),
@@ -2534,12 +2531,37 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- 控制页（竖屏底部四键栏 / 横屏右侧竖栏 / 悬浮鼠标按键）
 
+  Widget _streamBody() {
+    // Scaffold 已为系统键盘扣除 viewInsets；这里只为自绘键盘保留空间。
+    if (keyboardOn) {
+      if (MediaQuery.viewInsetsOf(context).bottom > 0) {
+        _sawIme = true;
+      } else if (_sawIme) {
+        _sawIme = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && keyboardOn && !_sawIme) setState(_closeKeyboard);
+        });
+      }
+    }
+    return SafeArea(child: LayoutBuilder(builder: (context, constraints) {
+      return Column(children: [
+        Expanded(child: ClipRect(child: _streamView())),
+        if (_keyboardPanel != null)
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: math.max(54, constraints.maxHeight * 0.62)),
+            child: _keyboardPanel,
+          ),
+      ]);
+    }));
+  }
+
   Widget _streamView() {
     final land = MediaQuery.orientationOf(context) == Orientation.landscape;
-    final hideBar = autoHideToolbar == 'all';
+    final typing = _keyboardPanel != null;
+    final hideBar = typing || autoHideToolbar == 'all';
     final barW = land && !hideBar ? 60.0 : 0.0;
     final barH = !land && !hideBar ? 60.0 : 0.0;
-    final mouse = showMouseButtons && !viewOnly;
+    final mouse = !typing && showMouseButtons && !viewOnly;
     return Stack(children: [
       Positioned(
         left: 0,
@@ -2586,6 +2608,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         left: 8,
         right: barW + 8,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
+          if (!typing)
             if (_capsuleCollapsed)
               GestureDetector(
                 onTap: () => setState(() => _capsuleCollapsed = false),
@@ -2612,15 +2635,15 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 child: _pill(tr('仅观看中 · 点此恢复控制'), color: const Color(0xE60A84FF)),
               ),
             )
-          else if (!clipSync && !bannerDismissed && !land && !_capsuleCollapsed)
+          else if (!typing && !clipSync && !bannerDismissed && !land && !_capsuleCollapsed)
             Padding(padding: const EdgeInsets.only(top: 8), child: _clipBanner()),
         ]),
       ),
       if (mouse) ..._mouseOverlay(land, barW, barH),
       if (land && !hideBar) _sideBarLandscape(),
       if (!land && !hideBar) Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar()),
-      if (hideBar) _miniToolbarHandle(),
-      if (toast.isNotEmpty && lostAt == null)
+      if (hideBar && !typing) _miniToolbarHandle(),
+      if (toast.isNotEmpty && !typing && lostAt == null)
         Positioned(
           bottom: barH + (mouse ? (land ? 78 : 178) : 16), left: 8, right: barW + (mouse && land ? 120 : 8),
           child: IgnorePointer(child: Center(child: _pill(toast))),
