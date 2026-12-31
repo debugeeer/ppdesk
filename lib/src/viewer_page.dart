@@ -113,6 +113,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   bool _pinching = false;
   bool _scrolling = false;
   int _twoFingerSamples = 0;
+  bool _longTouch = false;
   double _pinchDist = 0;
   Offset _pinchCenter = Offset.zero;
   double _scrollPxX = 0;
@@ -929,20 +930,22 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _moved = false;
       _multi = false;
       _dragging = false;
-      _pinching = _scrolling = false;
+      _pinching = _scrolling = _longTouch = false;
       _ptrLastAt = DateTime(0);
       _ptrActiveAt = DateTime(0);
       _ptrMicro = Offset.zero;
-      if (trackpad) {
-        _setTimer('longPress', const Duration(milliseconds: 450), () {
-          if (_pointers.length == 1 && !_moved && !_multi) {
-            HapticFeedback.mediumImpact();
-            _dragging = true;
-            _sendMove(cursor, reliable: true);
-            _down(0);
-          }
-        });
-      }
+      _setTimer('longPress', const Duration(milliseconds: 450), () {
+        if (_pointers.length != 1 || _moved || _multi) return;
+        HapticFeedback.mediumImpact();
+        if (!trackpad) {
+          // 等抬手再发右键，长按后移动仍可选中文字、拖动窗口。
+          _longTouch = true;
+          return;
+        }
+        _dragging = true;
+        _sendMove(cursor, reliable: true);
+        _down(0);
+      });
     } else if (_pointers.length == 2) {
       _clearTimer('longPress');
       if (_dragging) {
@@ -1114,23 +1117,21 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _ripples.add((pos: e.localPosition, start: DateTime.now()));
       _kickFx();
     }
+    if (e is PointerCancelEvent) {
+      _releaseAllLocal();
+      return;
+    }
     if (_pointers.isNotEmpty) return;
     _clearTimer('longPress');
-    final quick = DateTime.now().difference(_downAt).inMilliseconds < 300;
+    final quick = DateTime.now().difference(_downAt).inMilliseconds < 450;
     if (_multi) {
       if (!_moved && quick) {
         _click(trackpad ? cursor : _toRemote(_downPos), 2);
       }
     } else if (_dragging) {
       _up(0);
-    } else if (!_moved && quick && e is PointerUpEvent) {
-      if (trackpad) {
-        _click(cursor, 0);
-      } else {
-        cursor = _toRemote(_downPos);
-        setState(() {});
-        _click(cursor, 0);
-      }
+    } else if (!_moved && (quick || _longTouch)) {
+      _click(trackpad ? cursor : _toRemote(_downPos), _longTouch ? 2 : 0);
     }
     _dragging = false;
     _multi = false;
@@ -1234,6 +1235,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   /// 触控模式分段：屏幕触控（直接点击） / 触控板（移动鼠标指针）
+  String get _gestureHint => trackpad
+      ? tr('单指移动鼠标，长按拖动，双指轻点右键。双指滑动滚页，放大后平移画面。')
+      : tr('双击打开，长按松手右键，拖动选中文字。双指滑动滚页，放大后平移画面。');
+
+  void _setTrackpad(bool enabled) {
+    _releaseAllLocal();
+    setState(() => trackpad = enabled);
+    _toast(enabled ? tr('触控板：双指滚动，长按拖动') : tr('屏幕触控：双击打开，长按右键'));
+  }
+
   Widget _touchSeg(VoidCallback sync) {
     Widget item(bool tp, IconData icon, String label) {
       final on = trackpad == tp;
@@ -1243,9 +1254,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           onTap: () {
             if (trackpad == tp) return;
             HapticFeedback.selectionClick();
-            _clearFx();
-            setState(() => trackpad = tp);
-            _toast(tp ? tr('触控板模式') : tr('直接点击模式'));
+            _setTrackpad(tp);
             sync();
           },
           child: Container(
@@ -1436,6 +1445,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                     Padding(
                       padding: const EdgeInsets.all(10),
                       child: _touchSeg(sync),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                      child: Text(_gestureHint, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.5)),
                     ),
                     _sheetDivider(),
                     _sheetRow(
@@ -2659,11 +2672,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             Text(r == null ? '--' : '$r ms', style: TextStyle(color: Colors.white, fontSize: land ? 12 : 13)),
           ]),
         ),
-        _capBtn(trackpad ? Icons.ads_click : Icons.touch_app_outlined, () {
-          _clearFx();
-          setState(() => trackpad = !trackpad);
-          _toast(trackpad ? tr('触控板模式') : tr('直接点击模式'));
-        }, size: btn),
+        _capBtn(trackpad ? Icons.ads_click : Icons.touch_app_outlined, () => _setTrackpad(!trackpad), size: btn),
         if (displays.length > 1)
           _capBtn(Icons.monitor, () {
             final i = displays.indexWhere((d) => d['id'].toString() == currentDisplay.toString());

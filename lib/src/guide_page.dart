@@ -44,12 +44,17 @@ class GuidePage extends StatelessWidget {
             _GuideItem(
               icon: Icons.ads_click,
               title: tr('屏幕触控模式'),
-              sub: tr('点哪里就点击哪里，拖动即拖拽，双指轻点发送右键'),
+              sub: tr('双击打开，长按松手右键，拖动选中文字。双指滑动滚页，放大后平移画面。'),
+            ),
+            _GuideItem(
+              icon: Icons.pinch_outlined,
+              title: tr('缩放与滚动'),
+              sub: tr('双指捏合缩放，放大后双指平移。点顶部适应屏幕按钮还原，再双指滚动；放大时也可用悬浮滚轮。'),
             ),
             _GuideItem(
               icon: Icons.keyboard_alt_outlined,
               title: tr('电脑键盘与组合键'),
-              sub: tr('点【键盘】打开完整电脑键盘，支持组合键模式与 F1–F12'),
+              sub: tr('选中文字后，点【键盘】→【快捷键】→【复制】。电脑键盘支持组合键与 F1–F12。'),
             ),
             _GuideItem(
               icon: Icons.mouse_outlined,
