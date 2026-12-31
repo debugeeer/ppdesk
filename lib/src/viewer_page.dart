@@ -62,6 +62,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   bool _background = false;
   int? _probeSince;
   int _session = 0;
+  Future<void> _ctrlTail = Future.value();
   DateTime? streamStart;
   String waitTitle = '正在连接…'; // 显示时翻译（tr）
   String waitSub = '';
@@ -310,6 +311,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   void _teardown() {
     _session++;
+    _ctrlTail = Future.value();
     _probeSince = null;
     _framePending = false;
     _releaseAllLocal();
@@ -662,7 +664,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   bool _sendCtrl(Map<String, dynamic> obj) {
     if (!ctrlOpen) return false;
-    api.nativeDcSend(label: label, ch: 'ctrl', text: jsonEncode(obj)).catchError((_) => BigInt.zero);
+    // Rust 桥异步调度，必须在进入有序通道之前就保证移动、按下、抬起的顺序。
+    final session = _session;
+    _ctrlTail = _ctrlTail.then((_) async {
+      if (session != _session) return;
+      try {
+        await api.nativeDcSend(label: label, ch: 'ctrl', text: jsonEncode(obj));
+      } catch (_) {
+        // 通道关闭由 native:dc-close 处理，单条失败不能阻塞后续消息。
+      }
+    });
     return true;
   }
 
@@ -856,15 +867,19 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _click(Offset remote, int b) {
-    _sendMove(remote, reliable: true);
-    var n = 1;
+    if (viewOnly || lostAt != null || !ctrlOpen) return;
     final now = DateTime.now();
-    if (b == 0 && now.difference(_lastClickAt).inMilliseconds < 350 && (remote - _lastClickPos).distance < 0.03) {
-      n = math.min(3, _clickCount + 1);
-    }
+    final delta = remote - _lastClickPos;
+    final distance = Offset(delta.dx * _view.width, delta.dy * _view.height).distance;
+    // 手机上相邻两次轻点会偏几个逻辑像素，映射到电脑后常已超出系统双击范围。
+    final repeat = b == 0 && _clickCount > 0 && now.difference(_lastClickAt).inMilliseconds < 400 &&
+        (trackpad ? distance == 0 : distance <= 14);
+    final n = repeat ? math.min(3, _clickCount + 1) : 1;
+    cursor = repeat ? _lastClickPos : remote;
+    _sendMove(cursor, reliable: true);
     _clickCount = b == 0 ? n : 0;
     _lastClickAt = now;
-    _lastClickPos = remote;
+    _lastClickPos = cursor;
     _down(b, n: n);
     _up(b);
   }
@@ -938,7 +953,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       return;
     }
     if (_multi) return; // 双指手势中抬起一指：剩下的那根不算单指操作
-    if (!_moved && (e.localPosition - _downPos).distance > 8) {
+    if (!_moved && (e.localPosition - _downPos).distance > (trackpad ? 8 : 10)) {
+      _clickCount = 0;
       _moved = true;
       _clearTimer('longPress');
       if (!trackpad && !_dragging) {
