@@ -111,6 +111,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   bool _dragging = false;
   bool _multi = false; // 本次手势出现过双指
   bool _pinching = false;
+  bool _scrolling = false;
+  int _twoFingerSamples = 0;
   double _pinchDist = 0;
   Offset _pinchCenter = Offset.zero;
   double _scrollPxX = 0;
@@ -914,7 +916,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _moved = false;
       _multi = false;
       _dragging = false;
-      _pinching = false;
+      _pinching = _scrolling = false;
       _ptrLastAt = DateTime(0);
       _ptrActiveAt = DateTime(0);
       _ptrMicro = Offset.zero;
@@ -935,12 +937,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         _dragging = false;
       }
       _multi = true;
+      _pinching = _scrolling = false;
+      _clickCount = 0;
       final ps = _pointers.values.toList();
+      _twoFingerSamples = 0;
       _pinchDist = (ps[0] - ps[1]).distance;
       _pinchCenter = (ps[0] + ps[1]) / 2;
       _scrollPxX = 0;
       _scrollPxY = 0;
-      _sendMove(cursor, reliable: true);
     }
   }
 
@@ -1001,20 +1005,29 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     final dist = (ps[0] - ps[1]).distance;
     final center = (ps[0] + ps[1]) / 2;
     final ratio = _pinchDist > 0 ? dist / _pinchDist : 1.0;
-    if (!_pinching && (ratio - 1).abs() > 0.05) _pinching = true;
-    if (_pinching) {
-      _zoomBy(ratio, center, center - _pinchCenter);
-      _pinchDist = dist;
-      _pinchCenter = center;
+    final pan = center - _pinchCenter;
+    if (!_pinching && !_scrolling) {
+      // 两指的 move 事件交替到达。先累计到足以判断方向，再锁定手势，避免滚动中途误缩放。
+      final spread = (dist - _pinchDist).abs();
+      _twoFingerSamples++;
+      if (spread < 12 && pan.distance < 7) return;
+      // 同向快滑时，第一指的事件可能早一帧到达，不能单凭它的位移判定为缩放。
+      if (_twoFingerSamples == 1 && spread > pan.distance * 1.5) return;
+      _pinching = spread > pan.distance * 1.5;
+      _scrolling = !_pinching;
       _moved = true;
-      return;
+      if (_scrolling) {
+        if (!trackpad) cursor = _toRemote(_downPos);
+        _sendMove(cursor, reliable: true);
+      }
     }
-    final dy = center.dy - _pinchCenter.dy;
-    final dx = center.dx - _pinchCenter.dx;
-    if (dy.abs() + dx.abs() < 1) return;
-    _moved = true;
+    if (_pinching) {
+      _zoomBy(ratio, _pinchCenter, pan);
+    } else {
+      _wheelByPixels(-pan.dx * 2, -pan.dy * 2);
+    }
+    _pinchDist = dist;
     _pinchCenter = center;
-    _wheelByPixels(-dx * 2, -dy * 2);
   }
 
   /// 按屏幕像素滚动（双指滑动 / 拖动滚轮条）。
