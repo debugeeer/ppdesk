@@ -234,7 +234,7 @@ const Map<String, String> _en = {
   "将发送：{0}": "Will send: {0}",
   "提交失败：{0}": "Submission failed: {0}",
   "本次时长 {0}": "Duration {0}",
-  "网络中断，正在重新连接…  已等待 {0} 秒": "Network lost. Reconnecting… waited {0}s",
+  "正在恢复连接（{0} 秒） · 点此重新连接": "Recovering ({0}s) · Tap to reconnect",
   "{0} 小时 {1} 分": "{0}h {1}m",
   "{0} 分 {1} 秒": "{0}m {1}s",
   "{0} 秒": "{0}s",

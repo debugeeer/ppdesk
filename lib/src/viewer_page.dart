@@ -59,6 +59,9 @@ class _ViewerPageState extends State<ViewerPage> {
   bool offerSeen = false;
   bool everConnected = false;
   DateTime? lostAt;
+  bool _background = false;
+  int? _probeSince;
+  int _session = 0;
   DateTime? streamStart;
   String waitTitle = '正在连接…'; // 显示时翻译（tr）
   String waitSub = '';
@@ -236,7 +239,11 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _retry() {
+    _noticeEnded();
     _teardown();
+    _endedNoticed = false;
+    _rttHist.clear();
+    toast = '';
     image?.dispose();
     setState(() {
       image = null;
@@ -300,15 +307,16 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _teardown() {
-    if (ctrlOpen) _sendCtrl({'t': 'release-all', 'fromPlatform': _fromPlatform});
+    _session++;
+    _probeSince = null;
+    _framePending = false;
+    _releaseAllLocal();
+    ctrlOpen = inputOpen = false;
+    sticky.clear();
     for (final t in _timers.values) {
       t.cancel();
     }
     _timers.clear();
-    _pressed.clear();
-    _pointers.clear();
-    _clearFx();
-    sticky.clear();
   }
 
   void _end(String reason, {bool fromPeer = false, String? extra}) {
@@ -549,7 +557,11 @@ class _ViewerPageState extends State<ViewerPage> {
         if (l == 'input') inputOpen = false;
         if (l == 'ctrl') {
           ctrlOpen = false;
-          _setTimer('ctrlClosed', const Duration(milliseconds: 1200), () => _end('peer-closed', fromPeer: true));
+          _clearTimer('ping');
+          // 正常断开由信令 bye 处理；仅通道消失时保留重新连接入口。
+          _setTimer('ctrlClosed', const Duration(seconds: 3), () {
+            _end('network-lost', extra: tr('请重新连接。'));
+          });
         }
       case 'native:dc-msg':
         if (pm['label'] == 'ctrl' && pm['text'] is String) _onCtrlMsg(pm['text'] as String);
@@ -572,29 +584,44 @@ class _ViewerPageState extends State<ViewerPage> {
       everConnected = true;
       _clearTimer('ice');
       _clearTimer('grace');
+      _clearTimer('lostTick');
+      _clearTimer('probe');
+      _probeSince = null;
       setState(() {
         lostAt = null;
         if (phase == Phase.waiting) waitTitle = tr('已连接，正在接收画面…');
       });
-      return;
-    }
-    if (s == 'disconnected' || s == 'failed') {
+    } else if (s == 'disconnected' || s == 'failed') {
       if (!everConnected) {
         if (s == 'failed') _end('ice-failed');
         return;
       }
       if (lostAt != null) return;
-      _releaseAllLocal();
-      setState(() => lostAt = DateTime.now());
-      _setPeriodic('lostTick', const Duration(seconds: 1), () {
-        if (lostAt == null) {
-          _clearTimer('lostTick');
-        } else {
-          setState(() {});
-        }
-      });
-      _setTimer('grace', _reconnectGrace, () => _end('network-lost'));
+      _startRecovery();
+      _probe();
     }
+  }
+
+  void _startRecovery() {
+    _releaseAllLocal();
+    setState(() => lostAt = DateTime.now());
+    if (_background) return;
+    _setPeriodic('lostTick', const Duration(seconds: 1), () => setState(() {}));
+    _setTimer('grace', _reconnectGrace, () => _end('network-lost'));
+  }
+
+  void _probe() {
+    if (_background || !ctrlOpen) return;
+    _probeSince = DateTime.now().millisecondsSinceEpoch;
+    _ping();
+    _setTimer('probe', const Duration(seconds: 3), () {
+      if (_background || !ctrlOpen || _closing) return;
+      if (lostAt == null) _startRecovery();
+      // 与 Rust 层切网恢复共用协议：被控端发起 ICE 重启，不新建会话。
+      try {
+        api.viewerSendSignal(label: label, data: jsonEncode({'kind': 'renegotiate', 'reason': 'mobile-resume'}));
+      } catch (_) {}
+    });
   }
 
   void _toStreaming() {
@@ -636,7 +663,11 @@ class _ViewerPageState extends State<ViewerPage> {
     _sendCtrl({'t': 'clip-caps', 'img': false, 'files': false});
     _sendCtrl({'t': 'net-caps', 'iceRestart': true, 'relayOnly': false});
     _sendCtrl({'t': 'clip-sync', 'on': clipSync});
-    _ping();
+    if (lostAt != null) {
+      _probe();
+    } else {
+      _ping();
+    }
     _setPeriodic('ping', _pingEvery, _ping);
   }
 
@@ -651,7 +682,11 @@ class _ViewerPageState extends State<ViewerPage> {
       case 'pong':
         final ts = m['ts'];
         if (ts is num) {
-          _rttHist.add(DateTime.now().millisecondsSinceEpoch - ts.toInt());
+          final age = DateTime.now().millisecondsSinceEpoch - ts.toInt();
+          if (age < 0 || age > 5000) return;
+          // 忽略挂起前积压的 pong，只用新探测的回复恢复输入。
+          if (_probeSince != null && ts >= _probeSince! && !_background) _onConnState('connected');
+          _rttHist.add(age);
           if (_rttHist.length > 5) _rttHist.removeAt(0);
           final sorted = [..._rttHist]..sort();
           setState(() => rtt = sorted[sorted.length ~/ 2]);
@@ -696,17 +731,23 @@ class _ViewerPageState extends State<ViewerPage> {
   // ---------------------------------------------------------------- 画面
 
   void _pullFrame() {
+    if (phase != Phase.streaming && phase != Phase.waiting) return;
     if (_decoding) {
       _framePending = true;
       return;
     }
     final f = api.takeFrame(label: label);
     if (f == null) return;
+    final session = _session;
     _decoding = true;
     ui.decodeImageFromPixels(f.rgba, f.width, f.height, ui.PixelFormat.rgba8888, (img) {
       _decoding = false;
-      if (!mounted) {
+      if (!mounted || session != _session) {
         img.dispose();
+        if (mounted && _framePending) {
+          _framePending = false;
+          _pullFrame();
+        }
         return;
       }
       final old = image;
@@ -807,6 +848,14 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _releaseAllLocal() {
+    _clearTimer('longPress');
+    _clearTimer('moveSettle');
+    _unsettledMove = null;
+    _pointers.clear();
+    _clearFx();
+    _knobDrag = false;
+    _knobPos = 0;
+    _clickCount = 0;
     for (final b in [..._pressed]) {
       _up(b);
     }
@@ -816,7 +865,7 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _onPointerDown(PointerDownEvent e) {
-    if (phase != Phase.streaming || viewOnly) return;
+    if (phase != Phase.streaming || viewOnly || lostAt != null || !ctrlOpen) return;
     _pointers[e.pointer] = e.localPosition;
     if (!trackpad) {
       _touchDownAt[e.pointer] = DateTime.now();
@@ -1502,11 +1551,7 @@ class _ViewerPageState extends State<ViewerPage> {
       _toast(tr('已恢复控制'));
     } else {
       _releaseAllLocal();
-      _clearFx();
-      setState(() {
-        viewOnly = true;
-        _holdDown = false;
-      });
+      setState(() => viewOnly = true);
       _toast(tr('已进入仅观看'));
     }
   }
@@ -1518,7 +1563,7 @@ class _ViewerPageState extends State<ViewerPage> {
     }
     final mac = hostPlatform == 'mac';
     final keys = mac ? const ['MetaLeft', 'F3'] : const ['MetaLeft', 'KeyD'];
-    if (_sendCtrl({'t': 'combo', 'keys': keys, 'fromPlatform': _fromPlatform})) {
+    if (_sendInput({'t': 'combo', 'keys': keys})) {
       _toast(mac ? tr('已发送 显示桌面（⌘F3）') : tr('已发送 显示桌面（Win+D）'));
     }
   }
@@ -2482,9 +2527,10 @@ class _ViewerPageState extends State<ViewerPage> {
           left: 0,
           right: barW,
           child: Center(
-            child: _pill(
-              tf('网络中断，正在重新连接…  已等待 {0} 秒', [DateTime.now().difference(lostAt!).inSeconds]),
-              color: const Color(0xE6FF9500),
+            child: GestureDetector(
+              onTap: _retry,
+              child: _pill(tf('正在恢复连接（{0} 秒） · 点此重新连接', [DateTime.now().difference(lostAt!).inSeconds]),
+                color: const Color(0xE69B5000)),
             ),
           ),
         ),
@@ -2742,7 +2788,7 @@ class _ViewerPageState extends State<ViewerPage> {
         label: tr('滚轮键'),
         child: Listener(
           onPointerDown: (_) {
-            if (viewOnly || phase != Phase.streaming) return;
+            if (viewOnly || phase != Phase.streaming || lostAt != null) return;
             HapticFeedback.selectionClick();
             _sendMove(cursor, reliable: true);
             _down(1);
@@ -2787,7 +2833,7 @@ class _ViewerPageState extends State<ViewerPage> {
       child: Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (e) {
-          if (viewOnly) return;
+          if (viewOnly || lostAt != null) return;
           HapticFeedback.selectionClick();
           _downKnob = _knobPos;
           _dragAcc = 0;
@@ -2797,13 +2843,13 @@ class _ViewerPageState extends State<ViewerPage> {
           setState(() => _knobDrag = true);
         },
         onPointerMove: (e) {
-          if (viewOnly) return;
+          if (!_knobDrag || viewOnly) return;
           _dragAcc += e.delta.dy;
           _wheelByPixels(0, e.delta.dy * 2.6);
           setState(() => _knobPos = (_downKnob + _dragAcc).clamp(-travel, travel));
         },
         onPointerUp: (e) {
-          if (viewOnly) return;
+          if (!_knobDrag || viewOnly) return;
           final dragged = _dragAcc.abs() >= 6;
           final y = e.localPosition.dy;
           final top = centerTop + _knobPos;
