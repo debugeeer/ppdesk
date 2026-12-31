@@ -44,7 +44,7 @@ class ViewerPage extends StatefulWidget {
   State<ViewerPage> createState() => _ViewerPageState();
 }
 
-class _ViewerPageState extends State<ViewerPage> {
+class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   String get label => widget.label;
 
   // ---------------------------------------------------------------- 会话状态
@@ -156,6 +156,7 @@ class _ViewerPageState extends State<ViewerPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     peerId = widget.peerId;
     hostName = widget.title;
     clipSync = Prefs.get('clip_sync', true);
@@ -173,6 +174,7 @@ class _ViewerPageState extends State<ViewerPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _teardown();
     try {
       // 退出控制页时恢复默认方向（首页为竖屏，控制页可旋转）
@@ -579,6 +581,24 @@ class _ViewerPageState extends State<ViewerPage> {
     }
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) {
+      if (phase == Phase.streaming) _releaseAllLocal();
+    } else if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      _background = true;
+      _clearTimer('grace');
+      _clearTimer('probe');
+      _clearTimer('lostTick');
+    } else if (state == AppLifecycleState.resumed && _background) {
+      _background = false;
+      if (phase != Phase.streaming || _closing) return;
+      // 先验证原会话，避免短暂切后台就重新认证；后台挂起时间不计入恢复超时。
+      if (lostAt != null) _startRecovery();
+      _probe();
+    }
+  }
+
   void _onConnState(String s) {
     if (s == 'connected') {
       everConnected = true;
@@ -648,7 +668,7 @@ class _ViewerPageState extends State<ViewerPage> {
 
   /// 输入消息：带 fromPlatform（用对方系统 → 被控端不再做 Meta/Control 互换），重连中暂停；仅观看时丢弃
   bool _sendInput(Map<String, dynamic> obj) {
-    if (lostAt != null && obj['t'] != 'release-all') return false;
+    if ((lostAt != null || _background) && obj['t'] != 'release-all') return false;
     if (viewOnly && obj['t'] != 'release-all') return false;
     obj['fromPlatform'] = _fromPlatform;
     return _sendCtrl(obj);
@@ -671,7 +691,9 @@ class _ViewerPageState extends State<ViewerPage> {
     _setPeriodic('ping', _pingEvery, _ping);
   }
 
-  void _ping() => _sendCtrl({'t': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch});
+  void _ping() {
+    if (!_background) _sendCtrl({'t': 'ping', 'ts': DateTime.now().millisecondsSinceEpoch});
+  }
 
   void _onCtrlMsg(String text) {
     final m = tryJson(text);
@@ -1097,7 +1119,7 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 
   void _pasteText(String s) {
-    if (s.isEmpty || viewOnly) return;
+    if (s.isEmpty || viewOnly || lostAt != null || _background) return;
     _sendCtrl({'t': 'clip', 'text': s});
     final mac = hostPlatform == 'mac';
     _sendCtrl({'t': 'combo', 'keys': [mac ? 'MetaLeft' : 'ControlLeft', 'KeyV'], 'fromPlatform': _fromPlatform});
