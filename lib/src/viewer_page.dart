@@ -2622,8 +2622,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       if (hideBar) _miniToolbarHandle(),
       if (toast.isNotEmpty && lostAt == null)
         Positioned(
-          bottom: barH + 16, left: 0, right: barW,
-          child: Center(child: _pill(toast)),
+          bottom: barH + (mouse ? (land ? 78 : 178) : 16), left: 8, right: barW + (mouse && land ? 120 : 8),
+          child: IgnorePointer(child: Center(child: _pill(toast))),
         ),
       // 隐藏输入框：接软键盘（输入法）
       Positioned(
@@ -2834,8 +2834,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       ),
       Positioned(
         right: barW + 16,
-        top: land ? 150 : null,
-        bottom: land ? null : barH + 40,
+        bottom: land ? 68 : barH + (MediaQuery.sizeOf(context).width < 370 || barH == 0 ? 72 : 40),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _holdMouseButton(),
           const SizedBox(width: 12),
