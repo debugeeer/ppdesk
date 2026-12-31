@@ -2318,6 +2318,9 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         if (didPop) return;
         if (_keyboardPanel != null) {
           setState(_closeKeyboard);
+        } else if (phase == Phase.streaming && MediaQuery.orientationOf(context) == Orientation.landscape) {
+          // 横屏边缘返回先退出横屏，不把切换应用的滑动直接解释为断开。
+          _toggleRotate();
         } else {
           _requestClose();
         }
