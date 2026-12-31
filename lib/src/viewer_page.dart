@@ -10,6 +10,8 @@ import 'package:flutter/services.dart';
 
 import 'app_info.dart';
 import 'bus.dart';
+import 'file_transfer.dart';
+import 'file_transfer_sheet.dart';
 import 'guide_page.dart';
 import 'keys.dart';
 import 'app_dialog.dart';
@@ -81,6 +83,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   bool _endedNoticed = false;
 
   // 通道
+  late FileTransfer _transfer;
+  ModalRoute<void>? _transferSheet;
   bool ctrlOpen = false;
   bool inputOpen = false;
   int? rtt;
@@ -211,6 +215,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   /// 页面加载（首次或重试）：照桌面 reload 的顺序，loads>1 时 core 会生成新 connId 重新连接
   void _start({bool first = false}) {
+    _transfer = FileTransfer(label, _toast);
     try {
       api.viewerPageLoadStarted(label: label);
       api.viewerSubscribe(label: label);
@@ -249,6 +254,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   void _retry() {
     _noticeEnded();
+    _dismissTransferSheet();
     _teardown();
     _endedNoticed = false;
     _rttHist.clear();
@@ -316,6 +322,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _teardown() {
+    _transfer.dispose();
     _session++;
     _ctrlTail = Future.value();
     _probeSince = null;
@@ -340,6 +347,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         api.viewerEnded(label: label, reason: r);
       } catch (_) {}
     }
+    _dismissTransferSheet();
     _teardown();
     final info = reasonInfo(r, extra: extra, hostPlatform: hostPlatform);
     String dur = '';
@@ -365,6 +373,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   void _pop() {
     if (_popped || !mounted) return;
     _popped = true;
+    _dismissTransferSheet();
     Navigator.of(context).pop();
   }
 
@@ -560,11 +569,14 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         final l = pm['label'];
         if (l == 'ctrl') _onCtrlOpen();
         if (l == 'input') inputOpen = true;
+        if (l == 'file') _transfer.setOpen(true);
       case 'native:dc-close':
         final l = pm['label'];
         if (l == 'input') inputOpen = false;
+        if (l == 'file') _transfer.setOpen(false);
         if (l == 'ctrl') {
           ctrlOpen = false;
+          _transfer.setOffline(true);
           _clearTimer('ping');
           // 正常断开由信令 bye 处理；仅通道消失时保留重新连接入口。
           _setTimer('ctrlClosed', const Duration(seconds: 3), () {
@@ -572,7 +584,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           });
         }
       case 'native:dc-msg':
-        if (pm['label'] == 'ctrl' && pm['text'] is String) _onCtrlMsg(pm['text'] as String);
+        final text = pm['text'];
+        if (text is String) {
+          if (pm['label'] == 'ctrl') _onCtrlMsg(text);
+          if (pm['label'] == 'file') _transfer.receive(text);
+        }
       case 'native:video':
         final w = pm['width'], h = pm['height'];
         if (w is num && h is num) {
@@ -608,6 +624,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   void _onConnState(String s) {
     if (s == 'connected') {
       everConnected = true;
+      _transfer.setOffline(!ctrlOpen);
       _clearTimer('ice');
       _clearTimer('grace');
       _clearTimer('lostTick');
@@ -629,6 +646,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   }
 
   void _startRecovery() {
+    _transfer.setOffline(true);
     _releaseAllLocal();
     setState(() => lostAt = DateTime.now());
     if (_background) return;
@@ -691,6 +709,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   void _onCtrlOpen() {
     ctrlOpen = true;
+    _transfer.setOffline(lostAt != null);
     _clearTimer('ctrlClosed');
     _sendCtrl({'t': 'client', 'mobile': true});
     _sendCtrl({'t': 'quality', 'level': quality});
@@ -1394,6 +1413,30 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     return (w is num && h is num) ? '$base · ${w.toInt()}×${h.toInt()}' : base;
   }
 
+  void _dismissTransferSheet() {
+    final route = _transferSheet;
+    _transferSheet = null;
+    if (route != null && route.isActive) route.navigator?.removeRoute(route);
+  }
+
+  void _showTransferSheet() {
+    final transfer = _transfer;
+    if (phase != Phase.streaming || _closing || _transferSheet != null) return;
+    final id = _fmtId(peerId);
+    final device = hostName.isEmpty || hostName == id ? id : '$hostName · $id';
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: const Color(0xFF1C1C1E),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+      builder: (c) {
+        _transferSheet = ModalRoute.of<void>(c);
+        return FileTransferSheet(transfer: transfer, device: device, viewOnly: viewOnly);
+      },
+    ).whenComplete(() => _transferSheet = null);
+  }
+
   void _showPanel() {
     showModalBottomSheet<void>(
       context: context,
@@ -1484,6 +1527,23 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                         _sendCtrl({'t': 'clip-sync', 'on': v});
                         sync();
                       }),
+                    ),
+                    _sheetDivider(),
+                    ListenableBuilder(
+                      listenable: _transfer,
+                      builder: (context, _) => _sheetRow(
+                        icon: Icons.upload_file_outlined,
+                        label: tr('发送文件到电脑'),
+                        sub: _transfer.hasBatch ? _transfer.status : null,
+                        trailing: _transfer.running
+                            ? SizedBox(width: 64, child: LinearProgressIndicator(value: _transfer.progress, color: const Color(0xFF5DADFF), backgroundColor: Colors.white12))
+                            : null,
+                        chevron: true,
+                        onTap: () {
+                          Navigator.pop(c);
+                          _showTransferSheet();
+                        },
+                      ),
                     ),
                     _sheetDivider(),
                     _sheetRow(icon: Icons.visibility_outlined, label: tr('自动隐藏工具栏'), sub: _autoHideLabel, chevron: true, onTap: () => _pickAutoHide(sync)),
@@ -1641,6 +1701,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       _toast(tr('已恢复控制'));
     } else {
       _releaseAllLocal();
+      _transfer.cancel();
       setState(() => viewOnly = true);
       _toast(tr('已进入仅观看'));
     }
@@ -2776,7 +2837,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
               onTap: onTap,
               radius: 30,
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Icon(icon, size: 24, color: Colors.white),
+                icon == Icons.tune ? TransferIndicator(transfer: _transfer, size: 24) : Icon(icon, size: 24, color: Colors.white),
                 const SizedBox(height: 4),
                 Text(label, style: const TextStyle(color: Color(0xEBFFFFFF), fontSize: 11)),
               ]),
@@ -2808,7 +2869,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 onTap: onTap,
                 radius: 28,
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Icon(icon, size: 22, color: Colors.white),
+                  icon == Icons.tune ? TransferIndicator(transfer: _transfer, size: 22) : Icon(icon, size: 22, color: Colors.white),
                   const SizedBox(height: 4),
                   Text(label, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xEBFFFFFF), fontSize: 10.5, height: 1.2)),
                 ]),
@@ -2834,7 +2895,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
             shape: BoxShape.circle,
             border: Border.all(color: const Color(0x33FFFFFF)),
           ),
-          child: const Icon(Icons.tune, size: 20, color: Colors.white),
+          child: TransferIndicator(transfer: _transfer, size: 20),
         ),
       ),
     );
