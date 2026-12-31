@@ -92,6 +92,32 @@ docs/                          版本规划与界面截图
 
 ## 开发与构建
 
+### npm 快捷命令（可选）
+
+装有 Node.js 和 npm 时，可在项目根目录直接执行以下命令，**无需 `npm install`**。脚本调用本机 Flutter，沿用原生工程的应用标识和本地签名配置，不绑定设备或开发者账号。
+
+```bash
+npm run doctor        # 检查 Flutter 开发环境
+npm run deps          # 拉取 Dart 依赖
+npm run devices       # 列出真机和模拟器
+npm run dev           # Debug 模式启动，按 r 热重载，R 热重启，q 退出
+# 指定设备时，把 DEVICE_ID 换成上一步列出的设备 ID
+npm run dev -- -d DEVICE_ID
+```
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm run build:android` | Android Debug APK，输出 `build/app/outputs/flutter-apk/app-debug.apk` |
+| `npm run build:ios` | iOS 真机 Debug 编译，不签名，输出 `build/ios/iphoneos/Runner.app`，不能直接安装 |
+| `npm run build:ios:device` | 使用本地开发签名构建 iOS 真机 Debug 包，输出位置与未签名包相同 |
+| `npm run build:ios:simulator` | iOS 模拟器 Debug 包，输出 `build/ios/iphonesimulator/Runner.app` |
+| `npm run build:all` | 依次构建 Android Debug APK 和未签名的 iOS Debug 包，需要 macOS 和两端工具链 |
+| `npm run analyze` / `npm test` / `npm run clean` | 静态检查 / 运行测试 / 清理构建缓存 |
+
+iPhone 真机调试前，请在 Xcode 中为 Runner 选择自己的签名团队，必要时换用自己的 Bundle Identifier。用 `npm run dev -- -d DEVICE_ID` 安装并启动调试；需要脱离调试器独立运行时，请使用下方的 Release 构建方式。
+
+### 直接使用 Flutter
+
 ```bash
 # 1. 拉取 Dart 依赖
 flutter pub get

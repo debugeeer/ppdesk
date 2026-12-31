@@ -1,0 +1,18 @@
+{
+  "private": true,
+  "description": "Flutter 开发与调试打包快捷命令，无需 npm install。",
+  "scripts": {
+    "doctor": "flutter doctor",
+    "deps": "flutter pub get",
+    "devices": "flutter devices",
+    "dev": "flutter run --debug",
+    "build:android": "flutter build apk --debug",
+    "build:ios": "flutter build ios --debug --no-codesign",
+    "build:ios:device": "flutter build ios --debug",
+    "build:ios:simulator": "flutter build ios --debug --simulator",
+    "build:all": "npm run build:android && npm run build:ios",
+    "analyze": "flutter analyze",
+    "test": "flutter test",
+    "clean": "flutter clean"
+  }
+}
