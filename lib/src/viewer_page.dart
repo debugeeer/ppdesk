@@ -2534,11 +2534,11 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   // ---------------------------------------------------------------- 控制页（竖屏底部四键栏 / 横屏右侧竖栏 / 悬浮鼠标按键）
 
   Widget _streamView() {
-    const pad = EdgeInsets.zero;
-    final land = MediaQuery.of(context).orientation == Orientation.landscape;
+    final land = MediaQuery.orientationOf(context) == Orientation.landscape;
     final hideBar = autoHideToolbar == 'all';
-    final barW = land && !hideBar ? 60 + pad.right : 0.0;
-    final barH = !land && !hideBar ? 60 + pad.bottom : 0.0;
+    final barW = land && !hideBar ? 60.0 : 0.0;
+    final barH = !land && !hideBar ? 60.0 : 0.0;
+    final mouse = showMouseButtons && !viewOnly;
     return Stack(children: [
       Positioned(
         left: 0,
@@ -2579,46 +2579,42 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           ]);
         }),
       ),
-      // 顶部胶囊栏
+      // 状态提示和胶囊共用一列，窄屏时按实际高度排布，互不覆盖。
       Positioned(
-        top: pad.top + 8,
-        left: 0,
-        right: barW,
-        child: Center(child: _capsule(land)),
+        top: 6,
+        left: 8,
+        right: barW + 8,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          FittedBox(fit: BoxFit.scaleDown, child: _capsule(land)),
+          if (lostAt != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: GestureDetector(
+                onTap: _retry,
+                child: _pill(tf('正在恢复连接（{0} 秒） · 点此重新连接', [DateTime.now().difference(lostAt!).inSeconds]), color: const Color(0xE69B5000)),
+              ),
+            )
+          else if (viewOnly)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: GestureDetector(
+                onTap: _toggleViewOnly,
+                child: _pill(tr('仅观看中 · 点此恢复控制'), color: const Color(0xE60A84FF)),
+              ),
+            )
+          else if (!clipSync && !bannerDismissed && !land)
+            Padding(padding: const EdgeInsets.only(top: 8), child: _clipBanner()),
+        ]),
       ),
-      if (!clipSync && !bannerDismissed && !land)
-        Positioned(top: pad.top + 56, left: 12, right: 12, child: _clipBanner()),
-      if (viewOnly)
+      if (mouse) ..._mouseOverlay(land, barW, barH),
+      if (land && !hideBar) _sideBarLandscape(),
+      if (!land && !hideBar) Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar()),
+      if (hideBar) _miniToolbarHandle(),
+      if (toast.isNotEmpty && lostAt == null)
         Positioned(
-          top: land ? 8 + pad.top : pad.top + 100,
-          left: 0,
-          right: barW,
-          child: Center(
-            child: GestureDetector(
-              onTap: _toggleViewOnly,
-              child: _pill(tr('仅观看中 · 点此恢复控制'), color: const Color(0xE60A84FF)),
-            ),
-          ),
+          bottom: barH + 16, left: 0, right: barW,
+          child: Center(child: _pill(toast)),
         ),
-      if (lostAt != null)
-        Positioned(
-          top: land ? 48 : pad.top + 56,
-          left: 0,
-          right: barW,
-          child: Center(
-            child: GestureDetector(
-              onTap: _retry,
-              child: _pill(tf('正在恢复连接（{0} 秒） · 点此重新连接', [DateTime.now().difference(lostAt!).inSeconds]),
-                color: const Color(0xE69B5000)),
-            ),
-          ),
-        ),
-      if (toast.isNotEmpty)
-        Positioned(bottom: barH + 16, left: 0, right: barW, child: Center(child: _pill(toast))),
-      if (showMouseButtons && !viewOnly) ..._mouseOverlay(land, pad, barW, barH),
-      if (land && !hideBar) _sideBarLandscape(pad),
-      if (!land && !hideBar) Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar(pad)),
-      if (hideBar) _miniToolbarHandle(pad),
       // 隐藏输入框：接软键盘（输入法）
       Positioned(
         left: 0,
@@ -2725,7 +2721,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _bottomBar(EdgeInsets pad) {
+  Widget _bottomBar() {
     final items = <(IconData, String, VoidCallback)>[
       (Icons.grid_view_rounded, tr('展开所有窗口'), () => _toast(tr('展开所有窗口将在后续版本提供'))),
       (Icons.desktop_windows_outlined, tr('显示桌面'), _showDesktop),
@@ -2733,8 +2729,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       (Icons.tune, tr('操作'), _showPanel),
     ];
     return Container(
-      height: 60 + pad.bottom,
-      padding: EdgeInsets.only(bottom: pad.bottom, left: 6, right: 6, top: 4),
+      height: 60,
+      padding: const EdgeInsets.only(left: 6, right: 6, top: 4),
       color: Colors.black,
       child: Row(children: [
         for (final (icon, label, onTap) in items)
@@ -2753,7 +2749,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _sideBarLandscape(EdgeInsets pad) {
+  Widget _sideBarLandscape() {
     final items = <(IconData, String, VoidCallback)>[
       (Icons.tune, tr('操作'), _showPanel),
       (Icons.keyboard_alt_outlined, tr('键盘'), _showKeyboard),
@@ -2765,8 +2761,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
       bottom: 0,
       right: 0,
       child: Container(
-        width: 60 + pad.right,
-        padding: EdgeInsets.only(right: pad.right, top: pad.top + 8, bottom: pad.bottom + 8),
+        width: 60,
+        padding: const EdgeInsets.symmetric(vertical: 8),
         color: Colors.black,
         child: Column(children: [
           for (final (icon, label, onTap) in items)
@@ -2786,10 +2782,10 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
     );
   }
 
-  Widget _miniToolbarHandle(EdgeInsets pad) {
+  Widget _miniToolbarHandle() {
     return Positioned(
-      right: pad.right + 10,
-      bottom: pad.bottom + 12,
+      right: 10,
+      bottom: 12,
       child: InkResponse(
         onTap: _showPanel,
         radius: 24,
@@ -2813,12 +2809,12 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   static const Color _mouseBlue = Color(0xFF3A7BFC);
   static const Color _knobColor = Color(0xFFC7C7CC);
 
-  List<Widget> _mouseOverlay(bool land, EdgeInsets pad, double barW, double barH) {
+  List<Widget> _mouseOverlay(bool land, double barW, double barH) {
     return [
       Positioned(
         left: 0,
         right: barW,
-        bottom: land ? 14 + pad.bottom : barH + 16,
+        bottom: barH + 14,
         child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           _mouseBigButton(false),
           const SizedBox(width: 34),
