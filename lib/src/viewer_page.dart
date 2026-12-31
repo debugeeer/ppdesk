@@ -1263,6 +1263,7 @@ class _ViewerPageState extends State<ViewerPage> {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: const Color(0xFF1C1C1E),
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
       builder: (c) => StatefulBuilder(
@@ -2204,7 +2205,7 @@ class _ViewerPageState extends State<ViewerPage> {
           backgroundColor: dark ? Colors.black : p.bg,
           resizeToAvoidBottomInset: true,
           body: switch (phase) {
-            Phase.streaming => _streamView(),
+            Phase.streaming => SafeArea(child: ClipRect(child: _streamView())),
             Phase.ended => _endedView(),
             Phase.auth => _authView(),
             _ => _waitView(),
@@ -2239,10 +2240,15 @@ class _ViewerPageState extends State<ViewerPage> {
     ]);
   }
 
+  Widget _statusPage(List<Widget> children) => SafeArea(
+        child: CustomScrollView(slivers: [
+          SliverFillRemaining(hasScrollBody: false, child: Column(children: children)),
+        ]),
+      );
+
   Widget _waitView() {
     final p = P.of(context);
-    return SafeArea(
-      child: Column(children: [
+    return _statusPage([
         _topBack(),
         const Spacer(flex: 2),
         _deviceHead(),
@@ -2263,8 +2269,7 @@ class _ViewerPageState extends State<ViewerPage> {
             child: OutlinedButton(onPressed: _requestClose, child: Text(tr('取消'))),
           ),
         ),
-      ]),
-    );
+    ]);
   }
 
   void _submitCode() {
@@ -2360,8 +2365,7 @@ class _ViewerPageState extends State<ViewerPage> {
   Widget _endedView() {
     final p = P.of(context);
     final info = endInfo ?? ReasonInfo(tr('连接已断开'), '');
-    return SafeArea(
-      child: Column(children: [
+    return _statusPage([
         _topBack(),
         const Spacer(flex: 2),
         Icon(info.normal ? Icons.check_circle_outline : Icons.link_off, size: 56, color: info.normal ? Colors.green : Colors.orange),
@@ -2399,14 +2403,13 @@ class _ViewerPageState extends State<ViewerPage> {
             ),
           ]),
         ),
-      ]),
-    );
+    ]);
   }
 
   // ---------------------------------------------------------------- 控制页（竖屏底部四键栏 / 横屏右侧竖栏 / 悬浮鼠标按键）
 
   Widget _streamView() {
-    final pad = MediaQuery.paddingOf(context);
+    const pad = EdgeInsets.zero;
     final land = MediaQuery.of(context).orientation == Orientation.landscape;
     final hideBar = autoHideToolbar == 'all';
     final barW = land && !hideBar ? 60 + pad.right : 0.0;
