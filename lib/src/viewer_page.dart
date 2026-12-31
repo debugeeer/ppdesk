@@ -137,6 +137,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
   final _kbCtl = TextEditingController(text: _sentinel);
   static const _sentinel = '\u200b\u200b';
   bool keyboardOn = false;
+  bool _capsuleCollapsed = false;
   final Set<String> sticky = {};
   final _codeCtl = TextEditingController();
   final _codeFocus = FocusNode();
@@ -2585,7 +2586,16 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         left: 8,
         right: barW + 8,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          FittedBox(fit: BoxFit.scaleDown, child: _capsule(land)),
+            if (_capsuleCollapsed)
+              GestureDetector(
+                onTap: () => setState(() => _capsuleCollapsed = false),
+                child: const SizedBox(width: 54, height: 28, child: DecoratedBox(
+                  decoration: BoxDecoration(color: Color(0xAA1C1C1E), borderRadius: BorderRadius.all(Radius.circular(14))),
+                  child: Icon(Icons.keyboard_arrow_down, color: Colors.white, size: 20),
+                )),
+              )
+            else
+              FittedBox(fit: BoxFit.scaleDown, child: _capsule(land)),
           if (lostAt != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
@@ -2602,7 +2612,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
                 child: _pill(tr('仅观看中 · 点此恢复控制'), color: const Color(0xE60A84FF)),
               ),
             )
-          else if (!clipSync && !bannerDismissed && !land)
+          else if (!clipSync && !bannerDismissed && !land && !_capsuleCollapsed)
             Padding(padding: const EdgeInsets.only(top: 8), child: _clipBanner()),
         ]),
       ),
@@ -2678,6 +2688,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
         if (_zoomRect != null)
           _capBtn(Icons.fit_screen_outlined, () => setState(() => _zoomRect = null), size: btn),
         _capBtn(Icons.more_horiz, _showPanel, size: btn),
+        _capBtn(Icons.keyboard_arrow_up, () => setState(() => _capsuleCollapsed = true), size: btn),
       ]),
     );
   }
@@ -2805,7 +2816,7 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
 
   // ---------------------------------------------------------------- 悬浮鼠标按键（显示鼠标按键）
 
-  static const Color _mousePanel = Color(0xFF1B1B1B);
+  static const Color _mousePanel = Color(0xCF202124);
   static const Color _mouseBlue = Color(0xFF3A7BFC);
   static const Color _knobColor = Color(0xFFC7C7CC);
 
@@ -2846,7 +2857,8 @@ class _ViewerPageState extends State<ViewerPage> with WidgetsBindingObserver {
           child: Container(
             width: 50,
             height: 50,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
+              border: Border.all(color: Colors.white24),
               color: _mousePanel,
               shape: BoxShape.circle,
             ),
