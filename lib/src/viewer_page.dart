@@ -1220,7 +1220,7 @@ class _ViewerPageState extends State<ViewerPage> {
                 ),
             ]),
           ),
-          if (trailing != null) trailing,
+          ?trailing,
           if (chevron) const Padding(padding: EdgeInsets.only(left: 4), child: Icon(Icons.chevron_right, size: 20, color: Color(0x48FFFFFF))),
         ]),
       ),
@@ -1270,21 +1270,22 @@ class _ViewerPageState extends State<ViewerPage> {
         builder: (c, setSheet) {
           void sync() => setSheet(() {});
           final curName = _displaySummary();
-          return ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.92),
-            child: SafeArea(
-              top: false,
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+          return SafeArea(
+            top: false,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              const SizedBox(height: 10),
+              Container(width: 38, height: 5, decoration: BoxDecoration(color: const Color(0x40FFFFFF), borderRadius: BorderRadius.circular(3))),
+              Padding(
+                padding: const EdgeInsets.only(left: 16, right: 4),
+                child: Row(children: [
+                  Text(tr('操作'), style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+                  const Spacer(),
+                  IconButton(onPressed: () => Navigator.pop(c), icon: const Icon(Icons.close, color: Color(0xCCFFFFFF), size: 20)),
+                ]),
+              ),
+              Flexible(child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                 child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Center(child: Container(width: 38, height: 5, decoration: BoxDecoration(color: const Color(0x40FFFFFF), borderRadius: BorderRadius.circular(3)))),
-                  const SizedBox(height: 10),
-                  Row(children: [
-                    Text(tr('操作'), style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
-                    const Spacer(),
-                    InkResponse(onTap: () => Navigator.pop(c), radius: 20, child: const Icon(Icons.close, color: Color(0xCCFFFFFF), size: 20)),
-                  ]),
-                  const SizedBox(height: 10),
                   Builder(builder: (ctx) {
                     final landNow = MediaQuery.of(ctx).orientation == Orientation.landscape;
                     return Row(children: [
@@ -1433,8 +1434,8 @@ class _ViewerPageState extends State<ViewerPage> {
                     ),
                   ]),
                 ]),
-              ),
-            ),
+              )),
+            ]),
           );
         },
       ),
